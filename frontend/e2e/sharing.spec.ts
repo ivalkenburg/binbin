@@ -34,7 +34,8 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
   await page.getByRole('tab', { name: 'Upload files' }).focus()
   await page.keyboard.press('ArrowRight')
   await expect(page.getByRole('tab', { name: 'Paste text' })).toHaveAttribute('aria-selected', 'true')
-  await page.getByLabel('Text or code').fill('first line\n<script>window.pasteRan = true</script>')
+  const cyrillic = 'Ѣ'
+  await page.getByLabel('Text or code').fill(`first line ${cyrillic}\n<script>window.pasteRan = true</script>`)
   await page.getByLabel('Share name (optional)').fill('Browser paste')
   await page.getByRole('button', { name: 'Create link' }).click()
   const url = await shareLink(page)
@@ -51,6 +52,11 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
     await reader.goto(url)
     await expect(reader.getByRole('heading', { name: 'Browser paste' })).toBeVisible()
     await expect(reader.getByLabel('Paste contents')).toContainText('<script>window.pasteRan = true</script>')
+    const loadedFonts = await reader.evaluate(async (text) => {
+      const fonts = await document.fonts.load('13px "JetBrains Mono Variable"', text)
+      return fonts.length
+    }, cyrillic)
+    expect(loadedFonts).toBeGreaterThan(0)
     expect(await reader.evaluate(() => Object.hasOwn(window, 'pasteRan'))).toBe(false)
     const raw = reader.getByRole('link', { name: 'Raw' })
     await expect(raw).toHaveAttribute('href', new URL(url).pathname + '/raw')

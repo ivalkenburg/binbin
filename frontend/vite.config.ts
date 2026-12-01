@@ -15,6 +15,10 @@ export default defineConfig({
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
+  build: {
+    // Serve assets from the app origin to satisfy its Content Security Policy.
+    assetsInlineLimit: 0,
+  },
   server: {
     proxy: {
       '/api': apiTarget,

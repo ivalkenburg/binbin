@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Composer } from './composer'
 import { ShareList } from './share-list'
 import {
@@ -13,6 +13,8 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { deleteShare, updateShare } from '@/lib/api'
 import { expiries, scheduleExpiry, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
+
+type ShareChange = { id: string; share: OwnedShare | null }
 
 export function Workspace({ ownerId, limits, copy, notify }: {
   ownerId: string
@@ -33,8 +35,12 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
   const titleInput = useRef<HTMLInputElement>(null)
+  const shareChannel = useRef<BroadcastChannel>(null)
   const refresh = () => setVersion((previous) => previous + 1)
   const copyLink = (share: OwnedShare) => copy(share.url, 'Share link copied')
+  const updateReceipt = useCallback(({ id, share }: ShareChange) => {
+    setCreated((current) => current?.id === id ? share : current)
+  }, [])
 
   useEffect(() => {
     const refreshVisible = () => {
@@ -45,11 +51,30 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   }, [])
 
   useEffect(() => {
+    if (!('BroadcastChannel' in window)) return
+    const channel = new BroadcastChannel(`binbin-shares-${ownerId}`)
+    shareChannel.current = channel
+    channel.addEventListener('message', (event: MessageEvent<ShareChange>) => {
+      updateReceipt(event.data)
+      setRefreshToken((previous) => previous + 1)
+    })
+    return () => {
+      channel.close()
+      shareChannel.current = null
+    }
+  }, [ownerId, updateReceipt])
+
+  useEffect(() => {
     if (created?.expiresInMs == null) return
     return scheduleExpiry(created.expiresInMs, () => {
       setCreated((current) => current === created ? null : current)
     })
   }, [created])
+
+  function notifyShareChange(change: ShareChange) {
+    updateReceipt(change)
+    shareChannel.current?.postMessage(change)
+  }
 
   async function confirmEdit(event: FormEvent) {
     event.preventDefault()
@@ -67,7 +92,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
     setEditError('')
     try {
       const updated = await updateShare(ownerId, pendingEdit.id, changes)
-      setCreated((current) => current?.id === updated.id ? updated : current)
+      notifyShareChange({ id: updated.id, share: updated })
       setRefreshToken((previous) => previous + 1)
       setPendingEdit(null)
       notify('Share updated')
@@ -84,7 +109,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
     setDeleteError('')
     try {
       await deleteShare(ownerId, pendingDelete.id)
-      setCreated((current) => current?.id === pendingDelete.id ? null : current)
+      notifyShareChange({ id: pendingDelete.id, share: null })
       refresh()
       setPendingDelete(null)
       notify('Share deleted')

@@ -667,3 +667,28 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await expect(page.getByText('No active shares')).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
 })
+
+test('applies expiry edits from another tab to the ready link', async ({ page, context }) => {
+  await page.clock.install()
+  await signIn(page, 'carol')
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Share name (optional)').fill('Created in the first tab')
+  await page.getByLabel('Text or code').fill('cross-tab expiry example')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+
+  const editor = await context.newPage()
+  await editor.goto('/')
+  await editor.getByRole('button', { name: 'Actions for Created in the first tab' }).click()
+  await editor.getByRole('menuitem', { name: 'Edit share…' }).click()
+  const dialog = editor.getByRole('dialog', { name: 'Edit share' })
+  await dialog.getByLabel('Name', { exact: true }).fill('Edited in the second tab')
+  await dialog.getByRole('combobox', { name: 'Expires' }).click()
+  await editor.getByRole('option', { name: 'In 1 hour from now' }).click()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+  await expect(page.locator('.receipt-heading p')).toHaveText('Edited in the second tab')
+  await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
+
+  await page.clock.fastForward(60 * 60_000 + 1000)
+  await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
+})

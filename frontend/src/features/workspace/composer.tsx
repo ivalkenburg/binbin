@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
   ArrowUpFromLine, Check, ChevronDown, ChevronUp, Code2, Copy, ExternalLink,
-  File, Folder, Info, Link2, Plus, UploadCloud, X,
+  File, Folder, Link2, Plus, UploadCloud, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -513,17 +513,15 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
       </Tabs>
       {(validation || error) && <p className="action-error" role="alert">{validation || error}</p>}
       <div className="composer-foot">
-        {(mode === 'paste' || entries.length > 0)
-          ? <Input ref={titleInput} aria-label="Share name (optional)" placeholder="Share name (optional)" value={mode === 'files' ? fileTitle : pasteTitle} onChange={(event) => {
-            if (mode === 'files') {
-              draftEdited()
-              setFileTitle(event.target.value)
-            } else {
-              setError('')
-              setPasteTitle(event.target.value)
-            }
-          }} maxLength={120} disabled={draftLocked || reading} className="share-title-input" />
-          : <p className="composer-note"><Info /> Anyone with the link can open this share.</p>}
+        <Input ref={titleInput} aria-label="Share name (optional)" placeholder="Share name (optional)" value={mode === 'files' ? fileTitle : pasteTitle} onChange={(event) => {
+          if (mode === 'files') {
+            draftEdited()
+            setFileTitle(event.target.value)
+          } else {
+            setError('')
+            setPasteTitle(event.target.value)
+          }
+        }} maxLength={120} disabled={draftLocked || reading} className="share-title-input" />
         <Button type="submit" disabled={busy || reading || Boolean(validation) || (mode === 'files' && Boolean(interruption) && interruption?.action !== 'edit')} className="create-button">
           {busy ? <UploadCloud /> : <Link2 />} {busy ? 'Creating link…' : 'Create link'}
         </Button>

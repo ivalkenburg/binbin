@@ -228,15 +228,6 @@ h1 {
   border-top: 1px solid var(--border);
 }
 
-.composer-note {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-}
-
-.composer-note svg { flex: 0 0 auto; width: 15px; }
 .create-button { margin-left: auto; }
 .share-title-input { width: min(330px, 100%); }
 
@@ -509,8 +500,6 @@ h1 {
   .composer .composer-tabs { height: 47px; gap: 15px; }
   .composer-content { padding: 14px; }
   .composer-foot { min-height: 60px; padding: 11px 14px; }
-  .composer-note { flex: 1; }
-  .composer-note svg { width: 14px; }
   .drop-area { min-height: 211px; padding-inline: 7px; }
   .drop-area[data-compact="true"] { flex-wrap: wrap; justify-content: center; gap: 3px; }
   .drop-actions { gap: 3px; }
@@ -537,7 +526,6 @@ h1 {
 }
 
 @media (max-width: 340px) {
-  .composer-note { flex-basis: 100%; }
   .tree-row { --tree-step: 4px; }
 }
 

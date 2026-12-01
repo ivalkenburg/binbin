@@ -184,7 +184,7 @@ function ShareRow({ share, now, onCopy, onEdit, onDelete }: {
       </TableCell>
       <TableCell className="share-details-col">{details}</TableCell>
       <TableCell className="share-activity-col">
-        <span className="share-opens" data-empty={!share.openCount}>{activity}</span>
+        <span>{activity}</span>
         {opened && (
           <time className="share-subline" dateTime={opened.toISOString()} title={`Last opened ${opened.toLocaleString()}`}>
             {lastOpen}

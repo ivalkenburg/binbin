@@ -570,7 +570,7 @@ async fn record_open(state: &AppState, headers: &HeaderMap, share_id: &str, owne
         )
         .bind(db::now())
         .bind(share_id)
-        .execute(&state.db)
+        .execute(&state.open_stats_db)
         .await?;
         Ok::<_, ApiError>(())
     };

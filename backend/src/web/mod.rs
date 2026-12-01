@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use serde::de::DeserializeOwned;
-use sqlx::SqlitePool;
+use sqlx::{SqlitePool, sqlite::SqlitePoolOptions};
 use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
@@ -33,6 +33,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     pub public_origin: Arc<str>,
     pub db: SqlitePool,
+    pub(crate) open_stats_db: SqlitePool,
     pub auth: Arc<Auth>,
     pub storage: Arc<Storage>,
 }
@@ -42,11 +43,16 @@ impl AppState {
         let storage = Storage::open(&config.data_dir).await?;
         let db = db::open(&config.data_dir).await?;
         storage.recover(&db).await?;
+        // SQLite can keep waiting for a writer after an async caller times out.
+        let open_stats_db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with(db.connect_options().as_ref().clone());
         let public_origin: Arc<str> = config.public_url.origin().ascii_serialization().into();
         Ok(Self {
             config: Arc::new(config),
             public_origin,
             db,
+            open_stats_db,
             auth: Arc::new(Auth::new().await?),
             storage: Arc::new(storage),
         })

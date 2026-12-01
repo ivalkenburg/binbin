@@ -2515,12 +2515,25 @@ async fn share_reads_do_not_wait_for_a_busy_analytics_write() {
         .begin_with("BEGIN IMMEDIATE")
         .await
         .unwrap();
-    let response = timeout(Duration::from_secs(2), fixture.get(&path, None))
+    let mut opens = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let app = fixture.app.clone();
+        let request = request("GET", &path, None).body(Body::empty()).unwrap();
+        opens.spawn(async move { app.oneshot(request).await.unwrap() });
+    }
+    let responses = timeout(Duration::from_secs(2), opens.join_all())
         .await
-        .expect("a public read should finish while a writer holds the database lock");
+        .expect("public reads should finish while a writer holds the database lock");
+    for response in responses {
+        let body = json_body(response, StatusCode::OK).await;
+        assert_eq!(body["text"], "hello");
+    }
+    let head = request("HEAD", &path, None).body(Body::empty()).unwrap();
+    let response = timeout(Duration::from_secs(2), fixture.request(head))
+        .await
+        .expect("open tracking should leave connections available for new reads");
     writer.rollback().await.unwrap();
-    let body = json_body(response, StatusCode::OK).await;
-    assert_eq!(body["text"], "hello");
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]

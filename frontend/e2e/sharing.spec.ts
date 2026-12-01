@@ -516,3 +516,70 @@ test('preserves search focus after zero-result clears and keeps pagination on ta
   await expect(page.getByRole('link', { name: 'Renamed on page two', exact: true })).toBeVisible()
   await expect(prev).toBeEnabled()
 })
+
+test('renames a file share and opens its files inline or as downloads', async ({ page, browser }) => {
+  await signIn(page)
+  const titleInput = page.getByLabel('Share name (optional)')
+  await expect(titleInput).toBeVisible()
+
+  await titleInput.fill('Initial file share')
+  await page.getByLabel('Select files').setInputFiles([
+    { name: 'hello.txt', mimeType: 'text/plain', buffer: Buffer.from('hello inline') },
+    { name: 'sandboxed.html', mimeType: 'text/html', buffer: Buffer.from('<!doctype html><p>safe body</p><script>window.scriptRan = true</script>') },
+  ])
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+  await expect(page.locator('.receipt-heading p')).toHaveText('Initial file share')
+
+  await page.getByRole('button', { name: 'Actions for Initial file share' }).click()
+  await page.getByRole('menuitem', { name: 'Rename share' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Rename share' })
+  const renameInput = dialog.getByLabel('Share name')
+  const save = dialog.getByRole('button', { name: 'Save' })
+  await expect(renameInput).toBeFocused()
+  await expect(renameInput).toHaveValue('Initial file share')
+  await renameInput.fill('a'.repeat(121))
+  await save.click()
+  await expect(dialog.getByRole('alert')).toContainText('up to 120 characters')
+  await expect(renameInput).toBeEditable()
+  const renamedTitle = 'Renamed file share ' + '📁'.repeat(101)
+  await renameInput.fill(renamedTitle)
+  await save.click()
+
+  await expect(page.getByText('Share renamed')).toBeVisible()
+  await expect(page.getByRole('link', { name: renamedTitle })).toBeVisible()
+  await expect(page.locator('.receipt-heading p')).toHaveText(renamedTitle)
+
+  const recipient = await browser.newContext()
+  try {
+    const reader = await recipient.newPage()
+    await reader.goto(url)
+    await expect(reader.getByRole('heading', { name: renamedTitle })).toBeVisible()
+
+    // Clicking filename opens inline in a new tab
+    const txtPopupPromise = recipient.waitForEvent('page')
+    await reader.getByRole('link', { name: 'hello.txt', exact: true }).click()
+    const txtTab = await txtPopupPromise
+    await txtTab.waitForLoadState()
+    await expect(txtTab.locator('body')).toContainText('hello inline')
+    await txtTab.close()
+
+    // Clicking HTML filename opens inline in a new tab with sandbox CSP blocking scripts
+    const htmlPopupPromise = recipient.waitForEvent('page')
+    await reader.getByRole('link', { name: 'sandboxed.html', exact: true }).click()
+    const htmlTab = await htmlPopupPromise
+    await htmlTab.waitForLoadState()
+    await expect(htmlTab.locator('body')).toContainText('safe body')
+    expect(await htmlTab.evaluate(() => Object.hasOwn(window, 'scriptRan'))).toBe(false)
+    await htmlTab.close()
+
+    // Clicking the download button forces a download
+    const downloadPromise = reader.waitForEvent('download')
+    await reader.getByRole('link', { name: 'Download hello.txt' }).click()
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toBe('hello.txt')
+    expect(await readFile(await download.path(), 'utf8')).toBe('hello inline')
+  } finally {
+    await recipient.close()
+  }
+})

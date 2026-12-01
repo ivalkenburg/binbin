@@ -92,5 +92,6 @@ export const publicShare = (token: string, signal?: AbortSignal) => request<Publ
 export const uploadStatus = (ownerId: string, key: string, signal?: AbortSignal) => request<UploadStatus>('/uploads/' + encodeURIComponent(key), { headers: { [OWNER_HEADER]: ownerId }, signal })
 export const discardUpload = (ownerId: string, key: string, signal: AbortSignal) =>
   request<UploadStatus>('/uploads/' + encodeURIComponent(key) + '/discard', { ...jsonOptions('POST', undefined, ownerId), signal })
-export const fileHref = (token: string, entry: string) => `/api/public/shares/${encodeURIComponent(token)}/files/${encodeURIComponent(entry)}`
+export const fileHref = (token: string, entry: string, download = false) =>
+  `/api/public/shares/${encodeURIComponent(token)}/files/${encodeURIComponent(entry)}${download ? '?download=1' : ''}`
 export const zipHref = (token: string) => `/api/public/shares/${encodeURIComponent(token)}/archive.zip`

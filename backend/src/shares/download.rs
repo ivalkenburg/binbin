@@ -10,11 +10,12 @@ use std::{
 use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
 use axum::{
     body::Body,
-    extract::{Path, State},
+    extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use futures_lite::StreamExt;
+use serde::Deserialize;
 use tokio::{
     io::{AsyncWrite, BufReader, duplex},
     sync::OwnedRwLockReadGuard,
@@ -46,7 +47,20 @@ async fn lock_share(state: &AppState, token: &str) -> Result<(String, OwnedRwLoc
     Ok((id, guard))
 }
 
-fn attachment(name: &str) -> HeaderValue {
+#[derive(Deserialize)]
+pub(crate) struct FileQuery {
+    download: Option<String>,
+}
+
+impl FileQuery {
+    fn force_download(&self) -> bool {
+        self.download.as_deref().is_some_and(|value| {
+            value.is_empty() || value == "1" || value.eq_ignore_ascii_case("true")
+        })
+    }
+}
+
+fn content_disposition(kind: &str, name: &str) -> HeaderValue {
     let fallback: String = name
         .chars()
         .map(|c| {
@@ -66,15 +80,75 @@ fn attachment(name: &str) -> HeaderValue {
         }
     }
     HeaderValue::from_str(&format!(
-        "attachment; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
+        "{kind}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}"
     ))
-    .expect("generated attachment header is ASCII")
+    .expect("generated content-disposition header is ASCII")
 }
 
-pub async fn file(
+fn inline_content_type(name: &str) -> Option<&'static str> {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    if name.eq_ignore_ascii_case("Dockerfile")
+        || matches!(
+            ext.as_deref(),
+            Some(
+                "rs" | "toml"
+                    | "ts"
+                    | "tsx"
+                    | "jsx"
+                    | "md"
+                    | "markdown"
+                    | "yaml"
+                    | "yml"
+                    | "log"
+                    | "ini"
+                    | "conf"
+                    | "cfg"
+                    | "env"
+                    | "sh"
+                    | "bash"
+                    | "zsh"
+                    | "py"
+                    | "go"
+                    | "sql"
+                    | "gitignore"
+                    | "dockerfile"
+            )
+        )
+    {
+        return Some("text/plain");
+    }
+    mime_guess::from_path(name).first_raw().filter(|mime| {
+        matches!(
+            *mime,
+            "application/pdf" | "application/json" | "application/xml" | "application/xhtml+xml"
+        ) || ["text/", "image/", "audio/", "video/"]
+            .iter()
+            .any(|prefix| mime.starts_with(prefix))
+    })
+}
+
+fn inline_csp(mime: &str) -> HeaderValue {
+    if mime == "application/pdf" {
+        // Allow the browser's native PDF viewer to embed the response.
+        HeaderValue::from_static(
+            "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+    } else {
+        HeaderValue::from_static(
+            "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        )
+    }
+}
+
+pub(crate) async fn file(
     State(state): State<AppState>,
     Path((token, entry_id)): Path<(String, String)>,
+    query: std::result::Result<Query<FileQuery>, QueryRejection>,
 ) -> Result<Response> {
+    let Query(query) = query.map_err(|_| ApiError::invalid("Invalid file options."))?;
+    let force_download = query.force_download();
     let (id, guard) = lock_share(&state, &token).await?;
     let entry: Entry = sqlx::query_as(
         "SELECT share_entries.id, share_entries.path, share_entries.kind, share_entries.size, share_entries.file_key
@@ -95,18 +169,49 @@ pub async fn file(
         }
     };
     let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
-    Ok((
+    let preview_type = if force_download {
+        None
+    } else {
+        inline_content_type(name)
+    };
+    let (disposition, content_type) = match preview_type {
+        Some(mime) if mime.starts_with("text/") => (
+            "inline",
+            HeaderValue::from_str(&format!("{mime}; charset=utf-8")).expect("valid MIME type"),
+        ),
+        Some(mime) => ("inline", HeaderValue::from_static(mime)),
+        None => (
+            "attachment",
+            HeaderValue::from_static("application/octet-stream"),
+        ),
+    };
+    tracing::info!(
+        event = "file.served",
+        share_id = %id,
+        entry_id = %entry.id,
+        disposition,
+        content_type = %content_type.to_str().expect("ASCII MIME type"),
+        bytes = entry.size,
+        "Served shared file"
+    );
+    let mut response = (
         [
+            (header::CONTENT_TYPE, content_type),
             (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
+                header::CONTENT_DISPOSITION,
+                content_disposition(disposition, name),
             ),
-            (header::CONTENT_DISPOSITION, attachment(name)),
             (header::CONTENT_LENGTH, HeaderValue::from(entry.size)),
         ],
         Body::from_stream(stream),
     )
-        .into_response())
+        .into_response();
+    if let Some(mime) = preview_type {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, inline_csp(mime));
+    }
+    Ok(response)
 }
 
 pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -> Result<Response> {
@@ -191,7 +296,10 @@ pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -
                 header::CONTENT_TYPE,
                 HeaderValue::from_static("application/zip"),
             ),
-            (header::CONTENT_DISPOSITION, attachment(&archive_name)),
+            (
+                header::CONTENT_DISPOSITION,
+                content_disposition("attachment", &archive_name),
+            ),
         ],
         Body::from_stream(stream),
     )
@@ -329,9 +437,21 @@ async fn write_zip(
 
 #[cfg(test)]
 mod tests {
-    use super::{IdleTimeoutWriter, archive_filename};
+    use super::{IdleTimeoutWriter, archive_filename, inline_content_type};
     use std::{io, time::Duration};
     use tokio::io::{AsyncWriteExt, duplex};
+
+    #[test]
+    fn guesses_supported_preview_types() {
+        assert_eq!(inline_content_type("photo.png"), Some("image/png"));
+        assert_eq!(inline_content_type("data.json"), Some("application/json"));
+        for code in ["app.TS", "script.sh", "setup.sql", "Dockerfile", ".env"] {
+            assert_eq!(inline_content_type(code), Some("text/plain"), "{code}");
+        }
+        for binary in ["archive.zip", "app.exe", "file.unknownbinext"] {
+            assert_eq!(inline_content_type(binary), None, "{binary}");
+        }
+    }
 
     #[test]
     fn sanitizes_archive_filenames_safely() {

@@ -441,7 +441,15 @@ h1 {
 .folder-icon { color: var(--file-ink); }
 .tree-chevron { color: var(--muted-foreground); }
 .folder-row[aria-expanded="true"] .tree-chevron { rotate: 90deg; }
-.tree-file-name { display: flex; min-width: 0; align-items: center; gap: 9px; margin-right: auto; }
+.tree-file-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+  margin-right: auto;
+  color: var(--foreground);
+}
+.tree-file-name:hover > span { text-decoration: underline; }
 .tree-file-name svg { color: var(--muted-foreground); }
 .tree-size { flex: 0 0 auto; color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .tree-empty { padding-inline-start: calc(var(--tree-indent) + var(--tree-depth) * var(--tree-step) + 26px); color: var(--muted-foreground); font-size: 13px; }

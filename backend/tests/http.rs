@@ -1954,6 +1954,112 @@ async fn request_logs_use_route_templates_and_skip_health_and_assets() {
 }
 
 #[tokio::test]
+async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let files: [(&str, &[u8], &str); 7] = [
+        (
+            "page.html",
+            b"<!doctype html><p>Hello</p>",
+            "text/html; charset=utf-8",
+        ),
+        ("icon.svg", b"<svg></svg>", "image/svg+xml"),
+        ("doc.pdf", b"%PDF-1.4", "application/pdf"),
+        ("note.txt", b"hello", "text/plain; charset=utf-8"),
+        ("app.ts", b"export {}", "text/plain; charset=utf-8"),
+        ("Dockerfile", b"FROM scratch", "text/plain; charset=utf-8"),
+        ("archive.zip", b"zip bytes", "application/octet-stream"),
+    ];
+    let mut entries = Vec::new();
+    let mut parts = Vec::new();
+    for (index, (path, body, _)) in files.iter().enumerate() {
+        let part = format!("file-{index}");
+        entries.push(json!({"path": path, "kind": "file", "part": part, "size": body.len()}));
+        parts.push((part, *body));
+    }
+    let parts: Vec<_> = parts
+        .iter()
+        .map(|(name, body)| (name.as_str(), *body))
+        .collect();
+    let share = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(
+                    json!({"title": "Media bundle", "entries": entries}),
+                    &parts,
+                )),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let public = public_path(&share);
+    let meta = json_body(fixture.get(&public, None).await, StatusCode::OK).await;
+    let entries = meta["entries"].as_array().unwrap();
+    let file_url = |name: &str| {
+        let id = entries.iter().find(|item| item["path"] == name).unwrap()["id"]
+            .as_str()
+            .unwrap();
+        format!("{public}/files/{id}")
+    };
+
+    for (name, body, mime) in files {
+        let response = fixture.get(&file_url(name), None).await;
+        let headers = response.headers();
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        assert_eq!(headers[header::CONTENT_TYPE], mime, "{name}");
+        assert_eq!(
+            headers[header::CONTENT_LENGTH],
+            body.len().to_string(),
+            "{name}"
+        );
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        let disposition = headers[header::CONTENT_DISPOSITION].to_str().unwrap();
+        let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        if mime == "application/octet-stream" {
+            assert!(disposition.starts_with("attachment;"));
+        } else {
+            assert!(disposition.starts_with("inline;"));
+            if mime == "application/pdf" {
+                assert!(!csp.starts_with("sandbox;"));
+                assert!(csp.contains("object-src 'self'"));
+            } else {
+                assert!(csp.starts_with("sandbox;"));
+                assert!(csp.contains("default-src 'none'"));
+            }
+        }
+        assert_eq!(
+            to_bytes(response.into_body(), 4096).await.unwrap(),
+            body,
+            "{name}"
+        );
+    }
+
+    let forced = fixture
+        .get(&format!("{}?download=1", file_url("page.html")), None)
+        .await;
+    assert_eq!(forced.status(), StatusCode::OK);
+    assert_eq!(
+        forced.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert!(
+        forced.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    assert_eq!(
+        to_bytes(forced.into_body(), 4096).await.unwrap(),
+        files[0].1
+    );
+}
+
+#[tokio::test]
 async fn rename_share_validates_updates_search_and_isolates_owners() {
     let fixture = Fixture::new().await;
     let alice = fixture.user("alice").await;

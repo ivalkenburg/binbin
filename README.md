@@ -31,7 +31,7 @@ Open `http://localhost:8080` and sign in as `alice`. The workspace and public li
 
 Binbin allows four simultaneous uploads, up to 30 minutes per transfer, with a 60-second body idle timeout and an 8 KiB limit on each multipart header block. It checks free space before staging files and keeps a 64 MiB free-space margin. An interrupted file draft can be retried with the same key for 24 hours. Successful status checks recover a link if the upload committed before its response was lost. When the result is uncertain, Edit draft releases the current selection for editing or shows the original link if publication already succeeded.
 
-Downloads stream from disk. ZIP downloads store files without compression. The maximum file, entry, and path sizes keep archives within classic ZIP limits. Folder pickers preserve the paths provided by the browser. Drag and drop also preserves empty directories when the browser exposes them. For portable ZIP extraction, new uploads reject paths that collide after case-insensitive comparison and Unicode normalization.
+File previews and downloads stream from disk. Click a filename to open it in a new tab if the browser can display it, or use the download button to save the original file. ZIP downloads store files without compression. The maximum file, entry, and path sizes keep archives within classic ZIP limits. Folder pickers preserve the paths provided by the browser. Drag and drop also preserves empty directories when the browser exposes them. For portable ZIP extraction, new uploads reject paths that collide after case-insensitive comparison and Unicode normalization.
 
 Use the actions menu in Active shares to rename a share. Its existing link continues to work.
 

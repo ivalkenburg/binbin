@@ -236,6 +236,7 @@ dependencies = [
  "futures-lite",
  "http-body-util",
  "mime",
+ "mime_guess",
  "rand_core",
  "rpassword",
  "s3s-multipart",

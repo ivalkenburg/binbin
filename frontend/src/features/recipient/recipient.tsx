@@ -66,13 +66,13 @@ function FileTree({ folder, depth, open, onToggle, token }: {
         }
         return (
           <li key={node.path} className="tree-row file-row" style={spacing}>
-            <span className="tree-file-name">
+            <a className="tree-file-name" href={fileHref(token, node.file.id)} target="_blank" rel="noreferrer" title={`Open ${node.path}`}>
               <File size={16} aria-hidden="true" />
-              <span title={node.path}>{node.name}</span>
-            </span>
+              <span>{node.name}</span>
+            </a>
             <span className="tree-size">{formatSize(node.file.size)}</span>
             <Button size="icon-sm" variant="ghost" asChild>
-              <a href={fileHref(token, node.file.id)} download aria-label={`Download ${node.path}`} title={`Download ${node.name}`}><ArrowDownToLine /></a>
+              <a href={fileHref(token, node.file.id, true)} download aria-label={`Download ${node.path}`} title={`Download ${node.name}`}><ArrowDownToLine /></a>
             </Button>
           </li>
         )

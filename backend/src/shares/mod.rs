@@ -117,11 +117,11 @@ impl Share {
         }
     }
 
-    async fn insert(&self, tx: &mut Transaction<'_, Sqlite>, owner: &User) -> Result<()> {
+    async fn insert(&self, tx: &mut Transaction<'_, Sqlite>) -> Result<()> {
         sqlx::query(
             "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, file_count, total_bytes, line_count, has_folders, expires_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ).bind(&self.id).bind(&owner.id).bind(&self.token).bind(&self.title)
+        ).bind(&self.id).bind(&self.owner_id).bind(&self.token).bind(&self.title)
             .bind(self.title.to_lowercase()).bind(&self.kind).bind(self.created_at)
             .bind(self.file_count).bind(self.total_bytes).bind(self.line_count).bind(self.has_folders)
             .bind(self.expires_at)
@@ -418,7 +418,7 @@ async fn create_paste(
         + 1) as i64;
     let text_bytes = text.len();
     let mut tx = state.db.begin().await?;
-    share.insert(&mut tx, &owner).await?;
+    share.insert(&mut tx).await?;
     sqlx::query("INSERT INTO pastes(share_id, body, language) VALUES (?, ?, ?)")
         .bind(&share.id)
         .bind(text)

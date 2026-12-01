@@ -504,7 +504,7 @@ async fn publish(
     share.total_bytes = manifest.total as i64;
     share.has_folders = manifest.has_folders;
     let mut tx = state.db.begin().await?;
-    share.insert(&mut tx, owner).await?;
+    share.insert(&mut tx).await?;
     for entries in manifest.entries.chunks(500) {
         QueryBuilder::new("INSERT INTO share_entries (id, share_id, path, kind, size, file_key) ")
             .push_values(entries, |mut row, entry| {

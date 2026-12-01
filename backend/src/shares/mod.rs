@@ -27,7 +27,7 @@ use axum::{
     },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{MethodRouter, patch, post},
+    routing::{MethodRouter, get, post},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, Transaction};
@@ -458,9 +458,35 @@ struct ShareEdit {
 }
 
 pub fn item_route() -> MethodRouter<AppState> {
-    patch(update)
+    get(get_owned)
+        .patch(update)
         .delete(delete)
         .layer(DefaultBodyLimit::max(4096))
+}
+
+async fn find_owned(state: &AppState, owner: &User, id: &str) -> Result<Option<Share>> {
+    Ok(sqlx::query_as(concat!(
+        "SELECT ",
+        share_columns!(),
+        " FROM shares WHERE id = ? AND owner_id = ? AND ",
+        live!()
+    ))
+    .bind(id)
+    .bind(&owner.id)
+    .bind(db::now())
+    .fetch_optional(&state.db)
+    .await?)
+}
+
+async fn get_owned(
+    State(state): State<AppState>,
+    owner: User,
+    Path(id): Path<String>,
+) -> Result<Json<OwnedShare>> {
+    let share = find_owned(&state, &owner, &id)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    Ok(Json(share.owned(&state.public_origin)))
 }
 
 async fn update(

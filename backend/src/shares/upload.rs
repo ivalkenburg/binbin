@@ -96,17 +96,7 @@ async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
             let Some(id) = share else {
                 return Ok(Status::Revoked);
             };
-            let share: Option<Share> = sqlx::query_as(concat!(
-                "SELECT ",
-                share_columns!(),
-                " FROM shares WHERE id = ? AND owner_id = ? AND ",
-                live!()
-            ))
-            .bind(id)
-            .bind(&owner.id)
-            .bind(db::now())
-            .fetch_optional(&state.db)
-            .await?;
+            let share = super::find_owned(state, owner, &id).await?;
             Ok(share.map_or(Status::Revoked, |share| Status::Committed {
                 share: Box::new(share.owned(&state.public_origin)),
             }))

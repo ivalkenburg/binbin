@@ -78,6 +78,8 @@ export function listShares(ownerId: string, query: string, kind: string, before:
 }
 export const createPaste = (ownerId: string, title: string, text: string, language: Language, expiresIn: Expiry, signal?: AbortSignal) =>
   request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language, expiresIn }, ownerId), signal })
+export const getOwnedShare = (ownerId: string, id: string, signal: AbortSignal) =>
+  request<OwnedShare>('/shares/' + encodeURIComponent(id), { headers: { [OWNER_HEADER]: ownerId }, signal })
 export type ShareChanges = { title?: string; expiresIn?: Expiry }
 export const updateShare = (ownerId: string, id: string, changes: ShareChanges) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', changes, ownerId))

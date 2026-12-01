@@ -2082,6 +2082,14 @@ async fn rename_share_validates_updates_search_and_isolates_owners() {
     let route = format!("/api/shares/{}", share["id"].as_str().unwrap());
 
     assert_eq!(
+        fixture.get(&route, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture.get(&route, Some(&bob)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
         fixture
             .json("PATCH", &route, None, json!({"title": "Private share"}))
             .await
@@ -2143,6 +2151,8 @@ async fn rename_share_validates_updates_search_and_isolates_owners() {
     assert_eq!(renamed["title"], "Renamed Über Share");
     assert_eq!(renamed["id"], share["id"]);
     assert_eq!(renamed["url"], share["url"]);
+    let reread = json_body(fixture.get(&route, Some(&alice)).await, StatusCode::OK).await;
+    assert_eq!(reread, renamed);
 
     let search = json_body(
         fixture.get("/api/shares?q=%C3%BCber", Some(&alice)).await,
@@ -2408,6 +2418,10 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     )
     .await;
     assert_eq!(revoked["state"], "revoked");
+    assert_eq!(
+        fixture.get(&route, Some(&owner)).await.status(),
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         fixture
             .json("PATCH", &route, Some(&owner), json!({"expiresIn": "1d"}))

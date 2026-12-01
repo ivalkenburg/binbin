@@ -635,6 +635,7 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
     published = true
     await route.fulfill({ status: 201, json: share })
   })
+  await page.route('**/api/shares/expiry-fixture', (route) => route.fulfill({ json: share }))
   await page.route((url) => url.pathname === '/api/shares', (route) => {
     const active = published && !expired
     return route.fulfill({ json: {
@@ -668,6 +669,16 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
 })
 
+async function editShare(page: Page, title: string, nextTitle: string, expiry: string) {
+  await page.getByRole('button', { name: `Actions for ${title}` }).click()
+  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit share' })
+  await dialog.getByLabel('Name', { exact: true }).fill(nextTitle)
+  await dialog.getByRole('combobox', { name: 'Expires' }).click()
+  await page.getByRole('option', { name: expiry, exact: true }).click()
+  await dialog.getByRole('button', { name: 'Save' }).click()
+}
+
 test('applies expiry edits from another tab to the ready link', async ({ page, context }) => {
   await page.clock.install()
   await signIn(page, 'carol')
@@ -679,16 +690,48 @@ test('applies expiry edits from another tab to the ready link', async ({ page, c
 
   const editor = await context.newPage()
   await editor.goto('/')
-  await editor.getByRole('button', { name: 'Actions for Created in the first tab' }).click()
-  await editor.getByRole('menuitem', { name: 'Edit share…' }).click()
-  const dialog = editor.getByRole('dialog', { name: 'Edit share' })
-  await dialog.getByLabel('Name', { exact: true }).fill('Edited in the second tab')
-  await dialog.getByRole('combobox', { name: 'Expires' }).click()
-  await editor.getByRole('option', { name: 'In 1 hour from now' }).click()
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await editShare(editor, 'Created in the first tab', 'Edited in the second tab', 'In 1 hour from now')
   await expect(page.locator('.receipt-heading p')).toHaveText('Edited in the second tab')
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
 
   await page.clock.fastForward(60 * 60_000 + 1000)
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
+})
+
+test('a late edit response cannot restore an older receipt expiry', async ({ page, context }) => {
+  await page.clock.install()
+  await signIn(page, 'carol')
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Share name (optional)').fill('Concurrent edit example')
+  await page.getByLabel('Text or code').fill('keep the newest expiry')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+
+  let firstCommitted = false
+  let releaseFirst = () => {}
+  const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve })
+  await page.route('**/api/shares/*', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue()
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    firstCommitted = true
+    await holdFirst
+    await route.fulfill({ response })
+  })
+  try {
+    await editShare(page, 'Concurrent edit example', 'Earlier expiring edit', 'In 1 hour from now')
+    await expect.poll(() => firstCommitted).toBe(true)
+    const editor = await context.newPage()
+    await editor.goto('/')
+    await editShare(editor, 'Earlier expiring edit', 'Latest permanent edit', 'Never')
+    await expect(page.locator('.receipt-heading p')).toHaveText('Latest permanent edit')
+
+    releaseFirst()
+    await expect(page.getByText('Share updated', { exact: true })).toBeVisible()
+    await page.clock.fastForward(60 * 60_000 + 1000)
+    await expect(page.locator('.receipt-heading p')).toHaveText('Latest permanent edit')
+    await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
+  } finally {
+    releaseFirst()
+  }
 })

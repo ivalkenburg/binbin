@@ -138,6 +138,9 @@ impl Share {
     fn owned(self, public_origin: &str) -> OwnedShare {
         OwnedShare {
             url: format!("{public_origin}/s/{}", self.token),
+            expires_in_ms: self
+                .expires_at
+                .map(|deadline| remaining_ms(deadline, db::now())),
             open_count: self.open_count,
             last_opened_at: self.last_opened_at,
             share: self,
@@ -151,6 +154,7 @@ pub struct OwnedShare {
     #[serde(flatten)]
     pub share: Share,
     pub url: String,
+    pub expires_in_ms: Option<i64>,
     pub open_count: i64,
     pub last_opened_at: Option<i64>,
 }
@@ -176,6 +180,11 @@ pub struct Page {
     next: Option<String>,
     total: i64,
     next_expiry_in_ms: Option<i64>,
+    server_time: i64,
+}
+
+fn remaining_ms(deadline: i64, now: i64) -> i64 {
+    (deadline - now).max(0)
 }
 
 pub async fn list(
@@ -303,6 +312,7 @@ pub async fn list(
         .last()
         .filter(|_| more)
         .map(|share| format!("{}:{}", share.created_at, share.id));
+    let server_time = db::now();
     Ok(Json(Page {
         items: shares
             .into_iter()
@@ -310,7 +320,8 @@ pub async fn list(
             .collect(),
         next,
         total,
-        next_expiry_in_ms: next_expiry.map(|deadline| (deadline - db::now()).max(0)),
+        next_expiry_in_ms: next_expiry.map(|deadline| remaining_ms(deadline, server_time)),
+        server_time,
     }))
 }
 

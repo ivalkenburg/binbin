@@ -619,13 +619,13 @@ test('renames a file share and opens its files inline or as downloads', async ({
 })
 
 test('refreshes active shares and clears the ready link at expiry', async ({ page }) => {
-  await page.clock.install()
+  const createdAt = Date.now()
+  await page.clock.install({ time: createdAt + 2 * 60 * 60_000 })
   await signIn(page)
   const lifetime = 5 * 60_000
-  const createdAt = await page.evaluate(() => Date.now())
   const share: OwnedShare = {
     id: 'expiry-fixture', title: 'Expiring workspace paste', kind: 'paste', url: '/s/expiry-fixture',
-    createdAt, expiresAt: createdAt + lifetime, fileCount: 0, totalBytes: 0, lineCount: 1,
+    createdAt, expiresAt: createdAt + lifetime, expiresInMs: lifetime, fileCount: 0, totalBytes: 0, lineCount: 1,
     hasFolders: false, openCount: 0, lastOpenedAt: null,
   }
   let published = false
@@ -640,6 +640,7 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
     return route.fulfill({ json: {
       items: active ? [share] : [], next: null, total: active ? 1 : 0,
       nextExpiryInMs: active ? lifetime : null,
+      serverTime: createdAt,
     } })
   })
 
@@ -651,6 +652,11 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await expect(page.getByRole('heading', { name: 'Your link is ready' })).toBeVisible()
   await expect(page.getByRole('link', { name: share.title })).toBeVisible()
   await expect(page.locator('.share-expiry')).toHaveText('expires in 5m')
+  await page.getByRole('button', { name: 'Actions for ' + share.title }).click()
+  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit share' })
+  await expect(dialog.getByRole('combobox', { name: 'Expires' })).toHaveText('Keep current · in 5m')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
 
   const elapsed = 2 * 60_000
   await page.clock.fastForward(elapsed)

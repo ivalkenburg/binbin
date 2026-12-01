@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { atExpiry, expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, type OwnedShare } from '@/lib/shares'
+import { expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, scheduleExpiry, type OwnedShare } from '@/lib/shares'
 import { listShares, type SharePage } from '@/lib/api'
 
 type ShareListProps = {
@@ -13,7 +13,7 @@ type ShareListProps = {
   version: number
   refreshToken: number
   onCopy: (share: OwnedShare) => Promise<boolean>
-  onEdit: (share: OwnedShare) => void
+  onEdit: (share: OwnedShare, currentExpiry: string) => void
   onDelete: (share: OwnedShare) => void
 }
 
@@ -21,17 +21,21 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [hasShares, setHasShares] = useState(false)
-  const [settled, setSettled] = useState<{ queryKey: string; fetchKey: string; page?: SharePage; error?: string }>()
+  const [settled, setSettled] = useState<{
+    queryKey: string; fetchKey: string; snapshot?: { page: SharePage; receivedAt: number }; error?: string
+  }>()
   const [cursors, setCursors] = useState<{ version: number; items: string[] }>({ version, items: [] })
   const [reload, setReload] = useState(0)
-  const [now, setNow] = useState(Date.now)
+  const [tick, setTick] = useState(0)
   const search = query.trim()
   const stack = cursors.version === version ? cursors.items : []
   const cursor = stack.at(-1) ?? null
   const queryKey = JSON.stringify([search, filter, cursor, version])
   const fetchKey = JSON.stringify([queryKey, reload, refreshToken])
   const result = settled?.queryKey === queryKey ? settled : undefined
-  const { page, error } = result ?? {}
+  const { snapshot, error } = result ?? {}
+  const page = snapshot?.page
+  const now = snapshot ? snapshot.page.serverTime + tick - snapshot.receivedAt : 0
   const loading = settled?.fetchKey !== fetchKey
   const hasRows = Boolean(page?.items.length)
 
@@ -46,14 +50,15 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
           setCursors({ version, items: [] })
           return
         }
-        setNow(Date.now())
-        setSettled({ queryKey, fetchKey, page })
+        const receivedAt = performance.now()
+        setTick(receivedAt)
+        setSettled({ queryKey, fetchKey, snapshot: { page, receivedAt } })
       } catch (error) {
         if (!controller.signal.aborted) {
           setSettled((previous) => ({
             queryKey,
             fetchKey,
-            page: previous?.queryKey === queryKey ? previous.page : undefined,
+            snapshot: previous?.queryKey === queryKey ? previous.snapshot : undefined,
             error: error instanceof Error ? error.message : 'Could not load shares.',
           }))
         }
@@ -63,13 +68,14 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   }, [ownerId, search, filter, cursor, version, queryKey, fetchKey])
 
   useEffect(() => {
-    if (page?.nextExpiryInMs == null) return
-    return atExpiry(Date.now() + page.nextExpiryInMs, () => setReload((count) => count + 1))
-  }, [page])
+    if (snapshot?.page.nextExpiryInMs == null) return
+    const remaining = snapshot.page.nextExpiryInMs - (performance.now() - snapshot.receivedAt)
+    return scheduleExpiry(remaining, () => setReload((count) => count + 1))
+  }, [snapshot])
 
   useEffect(() => {
     if (!hasRows) return
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    const timer = window.setInterval(() => setTick(performance.now()), 60_000)
     return () => window.clearInterval(timer)
   }, [hasRows])
 
@@ -129,7 +135,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
           </div>
         )}
       </div>
-      {(cursor || settled?.page?.next) && (
+      {(cursor || settled?.snapshot?.page.next) && (
         <nav className="share-pages" aria-label="Share pages">
           <Button type="button" variant="outline" disabled={!cursor || loading} onClick={() => navigate(stack.slice(0, -1))}>Previous</Button>
           <Button type="button" variant="outline" disabled={!page?.next || loading} onClick={() => page?.next && navigate([...stack, page.next])}>Next</Button>
@@ -203,7 +209,7 @@ function ShareRow({ share, now, onCopy, onEdit, onDelete }: {
             <DropdownMenuContent align="end">
               <DropdownMenuItem asChild><a href={share.url} target="_blank" rel="noreferrer"><ExternalLink /> Open share</a></DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onCopy(share)}><Copy /> Copy link</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onEdit(share)}><Pencil /> Edit share…</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onEdit(share, expires ? left ?? 'expired' : 'never')}><Pencil /> Edit share…</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => onDelete(share)}><Trash2 /> Delete share</DropdownMenuItem>
             </DropdownMenuContent>

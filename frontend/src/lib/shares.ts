@@ -42,6 +42,7 @@ type ShareInfo = {
 export type OwnedShare = ShareInfo & {
   kind: 'files' | 'paste'
   url: string
+  expiresInMs: number | null
   openCount: number
   lastOpenedAt: number | null
 }
@@ -124,13 +125,14 @@ export function expiresIn(expiresAt: number, now = Date.now()) {
 
 export const expiresSoon = (expiresAt: number, now = Date.now()) => expiresAt - now < 86_400_000
 
-export function atExpiry(deadline: number, callback: () => void) {
+export function scheduleExpiry(remaining: number, callback: () => void) {
+  const deadline = performance.now() + remaining
   let timer: ReturnType<typeof setTimeout>
   function schedule() {
     // The browser's delay limit is shorter than the longest expiry preset.
-    const delay = Math.min(Math.max(0, deadline - Date.now()), 2_147_483_647)
+    const delay = Math.min(Math.max(0, deadline - performance.now()), 2_147_483_647)
     timer = setTimeout(() => {
-      if (Date.now() < deadline) schedule()
+      if (performance.now() < deadline) schedule()
       else callback()
     }, delay)
   }

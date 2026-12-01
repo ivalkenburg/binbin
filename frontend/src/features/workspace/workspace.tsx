@@ -12,7 +12,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { deleteShare, updateShare } from '@/lib/api'
-import { atExpiry, expiresIn, expiries, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
+import { expiries, scheduleExpiry, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
 
 export function Workspace({ ownerId, limits, copy, notify }: {
   ownerId: string
@@ -26,6 +26,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   const [pendingEdit, setPendingEdit] = useState<OwnedShare | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editExpiry, setEditExpiry] = useState<Expiry | 'keep'>('keep')
+  const [editCurrentExpiry, setEditCurrentExpiry] = useState('')
   const [saving, setSaving] = useState(false)
   const [editError, setEditError] = useState('')
   const [pendingDelete, setPendingDelete] = useState<OwnedShare | null>(null)
@@ -44,8 +45,8 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   }, [])
 
   useEffect(() => {
-    if (created?.expiresAt == null) return
-    return atExpiry(created.expiresAt, () => {
+    if (created?.expiresInMs == null) return
+    return scheduleExpiry(created.expiresInMs, () => {
       setCreated((current) => current === created ? null : current)
     })
   }, [created])
@@ -113,7 +114,13 @@ export function Workspace({ ownerId, limits, copy, notify }: {
         version={version}
         refreshToken={refreshToken}
         onCopy={copyLink}
-        onEdit={(share) => { setEditError(''); setEditTitle(share.title); setEditExpiry('keep'); setPendingEdit(share) }}
+        onEdit={(share, currentExpiry) => {
+          setEditError('')
+          setEditTitle(share.title)
+          setEditExpiry('keep')
+          setEditCurrentExpiry(currentExpiry)
+          setPendingEdit(share)
+        }}
         onDelete={(share) => { setDeleteError(''); setPendingDelete(share) }}
       />
       <Dialog open={Boolean(pendingEdit)} onOpenChange={(open) => { if (!open && !saving) setPendingEdit(null) }}>
@@ -149,7 +156,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
               <Select value={editExpiry} onValueChange={(value) => { setEditError(''); setEditExpiry(value as Expiry | 'keep') }} disabled={saving}>
                 <SelectTrigger aria-labelledby="edit-share-expiry" className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="keep">Keep current · {currentExpiry(pendingEdit)}</SelectItem>
+                  <SelectItem value="keep">Keep current · {editCurrentExpiry}</SelectItem>
                   {Object.entries(expiries).map(([id, label]) => (
                     <SelectItem key={id} value={id}>{id === 'never' ? 'Never' : `In ${label} from now`}</SelectItem>
                   ))}
@@ -188,9 +195,4 @@ export function Workspace({ ownerId, limits, copy, notify }: {
       </AlertDialog>
     </main>
   )
-}
-
-function currentExpiry(share: OwnedShare | null) {
-  if (share?.expiresAt == null) return 'never'
-  return expiresIn(share.expiresAt) ?? 'expired'
 }

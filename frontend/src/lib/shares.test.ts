@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  atExpiry, droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
-  pasteFilename, pastePage, pasteStats, relativeDate, utf8Bytes, validateSelection,
+  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
+  pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection,
 } from './shares'
 import { newRetryKey } from './upload'
 
@@ -225,7 +225,7 @@ it('waits for the full thirty-day expiry even when it exceeds one timer delay', 
   try {
     const lifetime = 30 * 86_400_000
     const expired = vi.fn()
-    const cancel = atExpiry(Date.now() + lifetime, expired)
+    const cancel = scheduleExpiry(lifetime, expired)
     vi.advanceTimersByTime(lifetime - 1)
     expect(expired).not.toHaveBeenCalled()
     vi.advanceTimersByTime(1)

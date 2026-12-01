@@ -2337,7 +2337,6 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
         .await
         .unwrap();
     assert_eq!(remaining, 1);
-    force_cleanup(&fixture).await;
     assert!(!objects.exists());
 }
 

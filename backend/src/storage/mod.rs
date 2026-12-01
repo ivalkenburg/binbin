@@ -174,6 +174,20 @@ impl Storage {
             }
         }
 
+        // Deleting an expired files share queues its objects for this cleanup pass.
+        let expired = sqlx::query("DELETE FROM shares WHERE expires_at <= ?")
+            .bind(now)
+            .execute(pool)
+            .await?
+            .rows_affected();
+        if expired > 0 {
+            tracing::info!(
+                event = "share.expired",
+                count = expired,
+                "Deleted expired shares"
+            );
+        }
+
         let jobs: Vec<(String, u32)> = sqlx::query_as(
             "SELECT object_key, attempts FROM cleanup_jobs WHERE due_at <= ? ORDER BY due_at LIMIT 100",
         ).bind(now).fetch_all(pool).await?;
@@ -227,19 +241,6 @@ impl Storage {
                     );
                 }
             }
-        }
-        // Deleting a files share queues its stored objects through a trigger.
-        let expired = sqlx::query("DELETE FROM shares WHERE expires_at <= ?")
-            .bind(now)
-            .execute(pool)
-            .await?
-            .rows_affected();
-        if expired > 0 {
-            tracing::info!(
-                event = "share.expired",
-                count = expired,
-                "Deleted expired shares"
-            );
         }
         sqlx::query("DELETE FROM upload_requests WHERE state != 'receiving' AND key_time < ?")
             .bind(now - upload::RETRY_WINDOW_MS)

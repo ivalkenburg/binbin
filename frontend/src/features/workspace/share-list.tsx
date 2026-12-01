@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { expiresIn, expiresSoon, fileLabel, formatSize, relativeDate, type OwnedShare } from '@/lib/shares'
+import { expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, type OwnedShare } from '@/lib/shares'
 import { listShares, type SharePage } from '@/lib/api'
 
 type ShareListProps = {
@@ -97,6 +97,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
                 <TableHead scope="col">Name</TableHead>
                 <TableHead scope="col" className="share-type-col">Type</TableHead>
                 <TableHead scope="col" className="share-details-col">Details</TableHead>
+                <TableHead scope="col" className="share-activity-col">Activity</TableHead>
                 <TableHead scope="col" className="share-date-col">Created</TableHead>
                 <TableHead scope="col" className="share-actions-col"><span className="sr-only">Actions</span></TableHead>
               </TableRow>
@@ -141,6 +142,8 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
     : `${fileLabel(share.fileCount)} · ${formatSize(share.totalBytes)}`
   const date = new Date(share.createdAt)
   const relative = relativeDate(share.createdAt)
+  const opened = share.lastOpenedAt === null ? null : new Date(share.lastOpenedAt)
+  const activity = share.openCount ? openLabel(share.openCount) : 'Not opened yet'
   const left = share.expiresAt === null ? null : expiresIn(share.expiresAt)
   const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
   return (
@@ -150,16 +153,24 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
           <span className="type-icon" data-type={share.kind}><Icon size={16} aria-hidden="true" /></span>
           <span className="share-name-text">
             <span>{share.title}</span>
-            <span className="mobile-share-details">{type} · {details} · {relative}{left && ` · expires ${left}`}</span>
+            <span className="mobile-share-details">{type} · {details} · {relative} · {share.openCount ? openLabel(share.openCount) : 'not opened'}{left && ` · expires ${left}`}</span>
           </span>
         </a>
       </TableCell>
       <TableCell className="share-type-col"><span className="type-label">{type}</span></TableCell>
       <TableCell className="share-details-col">{details}</TableCell>
+      <TableCell className="share-activity-col">
+        <span className="share-opens" data-empty={!share.openCount}>{activity}</span>
+        {opened && (
+          <time className="share-subline" dateTime={opened.toISOString()} title={`Last opened ${opened.toLocaleString()}`}>
+            {lastOpened(opened.getTime())}
+          </time>
+        )}
+      </TableCell>
       <TableCell className="share-date-col">
         <time dateTime={date.toISOString()} title={date.toLocaleString()}>{relative}</time>
         {expires && left && (
-          <span className="share-expiry" data-soon={expiresSoon(expires.getTime())} title={`Expires ${expires.toLocaleString()}`}>
+          <span className="share-subline share-expiry" data-soon={expiresSoon(expires.getTime())} title={`Expires ${expires.toLocaleString()}`}>
             {expiresSoon(expires.getTime()) && <Clock size={12} aria-hidden="true" />}expires {left}
           </span>
         )}
@@ -183,4 +194,9 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
       </TableCell>
     </TableRow>
   )
+}
+
+function lastOpened(time: number) {
+  const relative = relativeDate(time)
+  return relative === 'Just now' ? 'just now' : 'last ' + relative
 }

@@ -39,7 +39,12 @@ type ShareInfo = {
   hasFolders: boolean
   expiresAt: number | null
 }
-export type OwnedShare = ShareInfo & { kind: 'files' | 'paste'; url: string }
+export type OwnedShare = ShareInfo & {
+  kind: 'files' | 'paste'
+  url: string
+  openCount: number
+  lastOpenedAt: number | null
+}
 export type FileShare = ShareInfo & { kind: 'files'; entries: ShareEntry[] }
 export type PasteShare = ShareInfo & { kind: 'paste'; text: string; language: Language }
 export type PublicShare = FileShare | PasteShare
@@ -47,6 +52,10 @@ export type Limits = { maxFileBytes: number; maxEntries: number; maxPasteBytes: 
 
 export const byteCount = (entries: DraftEntry[]) =>
   entries.reduce((sum, entry) => sum + (entry.blob?.size ?? 0), 0)
+
+export function openLabel(count: number) {
+  return count + (count === 1 ? ' open' : ' opens')
+}
 
 export function fileLabel(count: number) {
   return count + (count === 1 ? ' file' : ' files')

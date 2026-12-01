@@ -194,6 +194,14 @@ impl FromRequestParts<AppState> for User {
     }
 }
 
+/// The signed-in account behind a request's session cookie, if any.
+pub async fn viewer(state: &AppState, headers: &HeaderMap) -> Result<Option<User>> {
+    match cookie_token(headers) {
+        Some(token) => session_user(state, token).await,
+        None => Ok(None),
+    }
+}
+
 async fn session_user(state: &AppState, token: &str) -> Result<Option<User>> {
     Ok(sqlx::query_as(
         "SELECT users.id, users.username FROM sessions JOIN users ON sessions.user_id = users.id

@@ -2314,3 +2314,50 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     force_cleanup(&fixture).await;
     assert!(!objects.exists());
 }
+
+#[tokio::test]
+async fn opens_are_counted_for_everyone_but_the_owner() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let friend = fixture.user("friend").await;
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"text": "hello", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(share["openCount"], 0);
+    assert!(share["lastOpenedAt"].is_null());
+    let path = public_path(&share);
+
+    let own = json_body(fixture.get(&path, Some(&owner)).await, StatusCode::OK).await;
+    assert!(own.get("openCount").is_none());
+    let listed = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"][0]["openCount"], 0);
+
+    let before = db::now();
+    json_body(fixture.get(&path, None).await, StatusCode::OK).await;
+    json_body(fixture.get(&path, Some(&friend)).await, StatusCode::OK).await;
+    json_body(
+        fixture.get(&path, Some("binbin_session=expired")).await,
+        StatusCode::OK,
+    )
+    .await;
+    let listed = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"][0]["openCount"], 3);
+    assert!(listed["items"][0]["lastOpenedAt"].as_i64().unwrap() >= before);
+}

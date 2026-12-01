@@ -54,7 +54,7 @@ pub enum Status {
     Missing,
     Receiving,
     Failed,
-    Committed { share: OwnedShare },
+    Committed { share: Box<OwnedShare> },
     Revoked,
     Expired,
 }
@@ -108,7 +108,7 @@ async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
             .fetch_optional(&state.db)
             .await?;
             Ok(share.map_or(Status::Revoked, |share| Status::Committed {
-                share: share.owned(&state.public_origin),
+                share: Box::new(share.owned(&state.public_origin)),
             }))
         }
         _ if !current => Ok(Status::Expired),
@@ -178,7 +178,7 @@ pub async fn discard(
 
 fn status_response(status: Status) -> Result<(StatusCode, Json<OwnedShare>)> {
     match status {
-        Status::Committed { share } => Ok((StatusCode::OK, Json(share))),
+        Status::Committed { share } => Ok((StatusCode::OK, Json(*share))),
         Status::Receiving => Err(ApiError::new(
             StatusCode::CONFLICT,
             "upload_in_progress",
@@ -240,7 +240,7 @@ async fn upload(
             .retryable()
         })?;
 
-    let mut share = Share::new(String::new(), "files");
+    let mut share = Share::new(String::new(), "files", &owner);
     let guard = state.storage.write_guard(&share.id).await;
     let mut attempt = Attempt {
         id: share.id.clone(),

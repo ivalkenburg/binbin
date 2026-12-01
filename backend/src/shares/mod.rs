@@ -1,7 +1,7 @@
 // Every query that loads a `Share` selects these columns.
 macro_rules! share_columns {
     () => {
-        "id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders, expires_at"
+        "id, owner_id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders, expires_at, open_count, last_opened_at"
     };
 }
 
@@ -22,7 +22,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     routing::{MethodRouter, patch, post},
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,8 @@ use crate::{
 pub struct Share {
     pub id: String,
     #[serde(skip)]
+    owner_id: String,
+    #[serde(skip)]
     token: String,
     pub title: String,
     pub kind: String,
@@ -54,6 +56,11 @@ pub struct Share {
     pub line_count: i64,
     pub has_folders: bool,
     pub expires_at: Option<i64>,
+    // Only owners see open statistics.
+    #[serde(skip)]
+    open_count: i64,
+    #[serde(skip)]
+    last_opened_at: Option<i64>,
 }
 
 /// A preset lifetime chosen when creating or editing a share.
@@ -86,9 +93,10 @@ impl Expiry {
 }
 
 impl Share {
-    fn new(title: String, kind: &str) -> Self {
+    fn new(title: String, kind: &str, owner: &User) -> Self {
         Self {
             id: Uuid::new_v4().simple().to_string(),
+            owner_id: owner.id.clone(),
             token: auth::token(),
             title,
             kind: kind.to_owned(),
@@ -98,6 +106,8 @@ impl Share {
             line_count: 0,
             has_folders: false,
             expires_at: None,
+            open_count: 0,
+            last_opened_at: None,
         }
     }
 
@@ -122,7 +132,37 @@ impl Share {
     fn owned(self, public_origin: &str) -> OwnedShare {
         OwnedShare {
             url: format!("{public_origin}/s/{}", self.token),
+            open_count: self.open_count,
+            last_opened_at: self.last_opened_at,
             share: self,
+        }
+    }
+
+    /// Counts an open by anyone other than the owner. A failure only skips the count.
+    async fn record_open(&self, state: &AppState, headers: &HeaderMap) {
+        let result = async {
+            if auth::viewer(state, headers)
+                .await?
+                .is_some_and(|viewer| viewer.id == self.owner_id)
+            {
+                return Ok(());
+            }
+            sqlx::query(
+                "UPDATE shares SET open_count = open_count + 1, last_opened_at = ? WHERE id = ?",
+            )
+            .bind(db::now())
+            .bind(&self.id)
+            .execute(&state.db)
+            .await?;
+            Ok::<_, ApiError>(())
+        }
+        .await;
+        if result.is_err() {
+            tracing::warn!(
+                event = "share.open_not_recorded",
+                share_id = %self.id,
+                "Could not record share open"
+            );
         }
     }
 }
@@ -133,6 +173,8 @@ pub struct OwnedShare {
     #[serde(flatten)]
     pub share: Share,
     pub url: String,
+    pub open_count: i64,
+    pub last_opened_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -381,7 +423,7 @@ async fn create_paste(
         .chars()
         .take(60)
         .collect();
-    let mut share = Share::new(title(&input, &fallback)?, "paste");
+    let mut share = Share::new(title(&input, &fallback)?, "paste", &owner);
     share.expires_at = expires_in.from(share.created_at);
     let lines = text
         .strip_suffix("\r\n")
@@ -526,6 +568,7 @@ pub struct PublicShare {
 pub async fn public(
     State(state): State<AppState>,
     Path(token): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Json<PublicShare>> {
     let mut tx = state.db.begin().await?;
     let share: Share = sqlx::query_as(concat!(
@@ -556,6 +599,7 @@ pub async fn public(
         (None, None, Some(entries))
     };
     tx.commit().await?;
+    share.record_open(&state, &headers).await;
     tracing::info!(
         event = "share.viewed",
         share_id = %share.id,

@@ -31,7 +31,10 @@ impl Fixture {
     }
 
     async fn with_limits(max_file_bytes: u64, max_entries: usize) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap(), max_file_bytes, max_entries).await
+    }
+
+    async fn in_dir(dir: TempDir, max_file_bytes: u64, max_entries: usize) -> Self {
         let config = Config {
             data_dir: dir.path().to_owned(),
             static_dir: dir.path().to_owned(),
@@ -2162,6 +2165,70 @@ async fn rename_share_validates_updates_search_and_isolates_owners() {
     )
     .await;
     assert_eq!(public["title"], "Renamed Über Share");
+}
+
+#[tokio::test]
+async fn upgrading_v0_2_0_preserves_existing_share_links() {
+    use sqlx::{Connection, SqliteConnection, migrate::Migrate, sqlite::SqliteConnectOptions};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut legacy = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(dir.path().join("binbin.sqlite3"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    legacy.ensure_migrations_table().await.unwrap();
+    let migrator = sqlx::migrate!();
+    for migration in migrator
+        .iter()
+        .take_while(|migration| migration.version <= 3)
+    {
+        legacy.apply(migration).await.unwrap();
+    }
+    let password = auth::hash_password("test password".to_owned())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO users VALUES ('legacy-owner', 'owner', ?)")
+        .bind(password)
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, line_count)
+         VALUES ('legacy-share', 'legacy-owner', 'legacy-token', 'Legacy paste', 'legacy paste', 'paste', 1, 1)",
+    )
+    .execute(&mut legacy)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO pastes VALUES ('legacy-share', 'before upgrade', 'text')")
+        .execute(&mut legacy)
+        .await
+        .unwrap();
+    legacy.close().await.unwrap();
+
+    let fixture = Fixture::in_dir(dir, 4096, 12).await;
+    let owner = fixture.login("owner", "test password").await;
+    let response = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let share = &response["items"][0];
+    assert_eq!(share["url"], format!("{ORIGIN}/s/legacy-token"));
+    assert!(share["expiresAt"].is_null());
+    assert_eq!(share["openCount"], 0);
+    assert!(share["lastOpenedAt"].is_null());
+
+    let public = json_body(fixture.get(&public_path(share), None).await, StatusCode::OK).await;
+    assert_eq!(public["text"], "before upgrade");
+    let response = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(response["items"][0]["openCount"], 1);
 }
 
 #[tokio::test]

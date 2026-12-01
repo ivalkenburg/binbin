@@ -1,11 +1,11 @@
 pub mod error;
 pub(crate) mod multipart;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, MatchedPath, Request, State, rejection::JsonRejection},
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -17,6 +17,8 @@ use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
+use tracing::Instrument;
+use uuid::Uuid;
 
 use crate::{
     auth::{self, Auth},
@@ -134,6 +136,44 @@ pub fn router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::overriding(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
             "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         )))
+        .layer(middleware::from_fn(log_requests))
+}
+
+async fn log_requests(request: Request, next: Next) -> Response {
+    if matches!(request.uri().path(), "/healthz" | "/readyz" | "/assets")
+        || request.uri().path().starts_with("/assets/")
+    {
+        return next.run(request).await;
+    }
+    // Keep request context available when only warnings and errors are logged.
+    let span = tracing::error_span!(
+        "http_request",
+        request_id = %Uuid::new_v4().simple(),
+        method = %request.method(),
+        path = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str).unwrap_or("unmatched"),
+    );
+    let started = Instant::now();
+    let response = next.run(request).instrument(span.clone()).await;
+    let status = response.status().as_u16();
+    let latency_ms = started.elapsed().as_millis() as u64;
+    span.in_scope(|| {
+        if response.status().is_server_error() {
+            tracing::error!(
+                event = "http.request",
+                status,
+                latency_ms,
+                "HTTP response returned a server error"
+            );
+        } else {
+            tracing::info!(
+                event = "http.request",
+                status,
+                latency_ms,
+                "HTTP response ready"
+            );
+        }
+    });
+    response
 }
 
 fn no_store() -> SetResponseHeaderLayer<HeaderValue> {
@@ -165,6 +205,10 @@ async fn check_origin(
         .and_then(|value| value.to_str().ok())
         != Some(state.public_origin.as_ref())
     {
+        tracing::warn!(
+            event = "security.origin_mismatch",
+            "Rejected request with mismatched Origin header"
+        );
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "origin_mismatch",
@@ -192,9 +236,10 @@ async fn check_origin(
 }
 
 async fn ready(State(state): State<AppState>) -> StatusCode {
-    if sqlx::query("SELECT 1").execute(&state.db).await.is_ok() {
-        StatusCode::NO_CONTENT
-    } else {
+    if let Err(error) = sqlx::query("SELECT 1").execute(&state.db).await {
+        tracing::error!(event = "health.not_ready", %error, "Readiness check failed");
         StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::NO_CONTENT
     }
 }

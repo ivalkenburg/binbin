@@ -36,6 +36,10 @@ impl ApiError {
         }
     }
 
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
     pub fn with_path(mut self, path: &str) -> Self {
         self.path = Some(path.to_owned());
         self
@@ -71,7 +75,7 @@ impl ApiError {
     }
 
     pub fn storage(error: impl std::fmt::Display) -> Self {
-        tracing::warn!(%error, "Storage operation failed");
+        tracing::error!(event = "storage.error", %error, "Storage operation failed");
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "storage_unavailable",

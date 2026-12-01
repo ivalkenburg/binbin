@@ -9,6 +9,8 @@ services:
       BINBIN_MAX_FILE_BYTES: ${BINBIN_MAX_FILE_BYTES:-1073741824}
       BINBIN_MAX_ENTRIES: ${BINBIN_MAX_ENTRIES:-1000}
       BINBIN_MAX_PASTE_BYTES: ${BINBIN_MAX_PASTE_BYTES:-1048576}
+      BINBIN_LOG_FORMAT: ${BINBIN_LOG_FORMAT:-json}
+      RUST_LOG: ${RUST_LOG:-binbin=info}
     volumes:
       - binbin-data:/data
     restart: unless-stopped

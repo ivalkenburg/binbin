@@ -320,15 +320,26 @@ async fn create_paste(
             .filter(|pair| *pair == b"\r\n")
             .count()
         + 1) as i64;
+    let text_bytes = text.len();
     let mut tx = state.db.begin().await?;
     share.insert(&mut tx, &owner).await?;
     sqlx::query("INSERT INTO pastes(share_id, body, language) VALUES (?, ?, ?)")
         .bind(&share.id)
         .bind(text)
-        .bind(language)
+        .bind(&language)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    tracing::info!(
+        event = "share.created",
+        kind = "paste",
+        share_id = %share.id,
+        user_id = %owner.id,
+        language = %language,
+        line_count = share.line_count,
+        bytes = text_bytes,
+        "Created paste share"
+    );
     Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
 }
 
@@ -338,13 +349,19 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> Result<StatusCode> {
     let result = sqlx::query("DELETE FROM shares WHERE id = ? AND owner_id = ?")
-        .bind(id)
-        .bind(owner.id)
+        .bind(&id)
+        .bind(&owner.id)
         .execute(&state.db)
         .await?;
     if result.rows_affected() == 0 {
         return Err(ApiError::missing());
     }
+    tracing::info!(
+        event = "share.deleted",
+        share_id = %id,
+        user_id = %owner.id,
+        "Deleted share"
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -401,6 +418,12 @@ pub async fn public(
         (None, None, Some(entries))
     };
     tx.commit().await?;
+    tracing::info!(
+        event = "share.viewed",
+        share_id = %share.id,
+        kind = %share.kind,
+        "Viewed public share"
+    );
     Ok(Json(PublicShare {
         share,
         text,

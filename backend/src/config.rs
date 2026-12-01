@@ -1,9 +1,17 @@
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use serde::Serialize;
 use url::Url;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum LogFormat {
+    #[default]
+    Json,
+    Pretty,
+    Compact,
+}
 
 #[derive(Clone, Debug, Parser)]
 pub struct Config {
@@ -41,6 +49,14 @@ pub struct Config {
     pub max_entries: usize,
     #[arg(long, env = "BINBIN_MAX_PASTE_BYTES", default_value_t = 1 << 20, global = true)]
     pub max_paste_bytes: usize,
+    #[arg(
+        long,
+        env = "BINBIN_LOG_FORMAT",
+        value_enum,
+        default_value_t = LogFormat::Json,
+        global = true
+    )]
+    pub log_format: LogFormat,
 }
 
 #[derive(Clone, Serialize)]
@@ -100,6 +116,7 @@ mod tests {
             max_file_bytes: 1 << 20,
             max_entries: 100,
             max_paste_bytes: 1024,
+            log_format: LogFormat::Json,
         }
     }
 

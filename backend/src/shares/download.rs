@@ -21,6 +21,7 @@ use tokio::{
     time::{Instant, Sleep},
 };
 use tokio_util::{compat::FuturesAsyncWriteCompatExt, io::ReaderStream};
+use tracing::Instrument;
 
 use crate::{
     storage::Storage,
@@ -116,6 +117,11 @@ pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -
         .clone()
         .try_acquire_owned()
         .map_err(|_| {
+            tracing::warn!(
+                event = "archive.busy",
+                share_id = %id,
+                "Archive rejected because concurrency limit reached"
+            );
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "archives_busy",
@@ -138,22 +144,37 @@ pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -
     .await?;
     tx.commit().await?;
 
+    tracing::info!(
+        event = "archive.started",
+        share_id = %id,
+        entry_count = entries.len(),
+        "Started ZIP archive stream"
+    );
     let (reader, writer) = duplex(128 * 1024);
-    let task = tokio::spawn(async move {
-        let (_guard, _slot) = (guard, slot);
-        let writer = IdleTimeoutWriter::new(writer, ARCHIVE_IDLE_TIMEOUT);
-        let result = tokio::time::timeout(
-            Duration::from_secs(60 * 60),
-            write_zip(&state.storage, &id, entries, writer),
-        )
-        .await
-        .map_err(io::Error::other)
-        .and_then(|result| result.map_err(io::Error::other));
-        if let Err(error) = &result {
-            tracing::debug!(%error, "ZIP stream interrupted");
+    let span = tracing::Span::current();
+    let task = tokio::spawn(
+        async move {
+            let (_guard, _slot) = (guard, slot);
+            let writer = IdleTimeoutWriter::new(writer, ARCHIVE_IDLE_TIMEOUT);
+            let result = tokio::time::timeout(
+                Duration::from_secs(60 * 60),
+                write_zip(&state.storage, &id, entries, writer),
+            )
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result.map_err(io::Error::other));
+            if let Err(error) = &result {
+                tracing::warn!(
+                    event = "archive.interrupted",
+                    share_id = %id,
+                    %error,
+                    "ZIP stream interrupted"
+                );
+            }
+            result
         }
-        result
-    });
+        .instrument(span),
+    );
     let stream = async_stream::stream! {
         let mut reader = ReaderStream::with_capacity(reader, 64 * 1024);
         while let Some(chunk) = reader.next().await {

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { stripVTControlCharacters } from 'node:util'
+import { createInterface } from 'node:readline'
 
 const origin = new URL(process.env.BINBIN_E2E_URL ?? 'http://127.0.0.1:4175')
 const dir = mkdtempSync(resolve(tmpdir(), 'binbin-e2e-'))
@@ -25,6 +25,7 @@ const env = {
   BINBIN_BIND: '127.0.0.1:0',
   BINBIN_PUBLIC_URL: origin.href,
   BINBIN_STATIC_DIR: resolve('dist'),
+  BINBIN_LOG_FORMAT: 'json',
   RUST_LOG: 'binbin=info',
 }
 for (const name of ['alice', 'bob', 'carol']) {
@@ -35,12 +36,11 @@ child.on('exit', (code) => process.exit(code ?? 1))
 let upstreamPort
 let fault = ''
 let blockStatus = false
-let log = ''
-child.stdout.on('data', (data) => {
-  log += data.toString()
-  const address = stripVTControlCharacters(log).match(/address=127\.0\.0\.1:(\d+)/)
+createInterface({ input: child.stdout }).on('line', (line) => {
+  const entry = JSON.parse(line)
+  if (entry.event !== 'server.start') return
+  const address = /^127\.0\.0\.1:(\d+)$/.exec(entry.address)
   if (address) upstreamPort = Number(address[1])
-  if (log.endsWith('\n')) log = ''
 })
 
 const server = createServer((incoming, outgoing) => {

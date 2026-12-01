@@ -14,6 +14,7 @@ use tokio::{
     sync::OwnedRwLockWriteGuard,
     time::{Instant, timeout_at},
 };
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::{
@@ -148,7 +149,7 @@ pub async fn discard(
 
     // Keep a tombstone even when the previous POST has yet to claim its key.
     // A published share is preserved and returned to the browser.
-    sqlx::query(
+    let discarded = sqlx::query(
         "INSERT INTO upload_requests(owner_id, retry_key, key_time, started_at, state)
          SELECT id, ?, ?, ?, 'committed' FROM users
          WHERE id = ? AND (
@@ -166,6 +167,9 @@ pub async fn discard(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if discarded.rows_affected() != 0 {
+        tracing::info!(event = "upload.discarded", user_id = %owner.id, "Discarded upload draft");
+    }
     Ok(Json(status(&state, &owner, &key).await?))
 }
 
@@ -220,6 +224,11 @@ async fn upload(
         .clone()
         .try_acquire_owned()
         .map_err(|_| {
+            tracing::warn!(
+                event = "upload.busy",
+                user_id = %owner.id,
+                "Upload rejected because concurrency limit reached"
+            );
             ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "uploads_busy",
@@ -262,27 +271,55 @@ async fn upload(
         return status_response(status(&state, &owner, &key).await?);
     }
 
-    tokio::spawn(async move {
-        // The request may disconnect during the filesystem rename or SQLite commit.
-        // Keep ownership of the attempt until that outcome is durable.
-        let _slot = slot;
-        let received = receive(&state, &mut multipart, &share).await;
-        let result = match received {
-            Ok(manifest) => publish(&state, &owner, &key, &mut share, manifest).await,
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(()) => {
-                attempt.guard.take();
-                Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
-            }
-            Err(error) => {
-                fail_receive(&state.db, &share.id).await?;
-                attempt.guard.take();
-                Err(error)
+    tracing::info!(
+        event = "upload.started",
+        share_id = %share.id,
+        user_id = %owner.id,
+        "File upload started"
+    );
+    let span = tracing::Span::current();
+    tokio::spawn(
+        async move {
+            // The request may disconnect during the filesystem rename or SQLite commit.
+            // Keep ownership of the attempt until that outcome is durable.
+            let _slot = slot;
+            let received = receive(&state, &mut multipart, &share).await;
+            let result = match received {
+                Ok(manifest) => publish(&state, &owner, &key, &mut share, manifest).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(()) => {
+                    attempt.guard.take();
+                    tracing::info!(
+                        event = "share.created",
+                        kind = "files",
+                        share_id = %share.id,
+                        user_id = %owner.id,
+                        file_count = share.file_count,
+                        total_bytes = share.total_bytes,
+                        has_folders = share.has_folders,
+                        "Created file share"
+                    );
+                    Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        event = "upload.failed",
+                        share_id = %share.id,
+                        user_id = %owner.id,
+                        code = error.code(),
+                        status = error.status.as_u16(),
+                        "File upload failed"
+                    );
+                    fail_receive(&state.db, &share.id).await?;
+                    attempt.guard.take();
+                    Err(error)
+                }
             }
         }
-    })
+        .instrument(span),
+    )
     .await
     .map_err(ApiError::storage)?
 }
@@ -500,18 +537,20 @@ async fn publish(
     Ok(())
 }
 
-pub(crate) async fn fail_receive(pool: &SqlitePool, object: &str) -> sqlx::Result<()> {
+pub(crate) async fn fail_receive(pool: &SqlitePool, object: &str) -> sqlx::Result<bool> {
     let mut tx = pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE upload_requests SET state = 'failed', object_key = NULL WHERE state = 'receiving' AND object_key = ?",
     ).bind(object).execute(&mut *tx).await?;
-    if updated.rows_affected() != 0 {
+    let failed = updated.rows_affected() != 0;
+    if failed {
         sqlx::query("INSERT OR IGNORE INTO cleanup_jobs(object_key) VALUES (?)")
             .bind(object)
             .execute(&mut *tx)
             .await?;
     }
-    tx.commit().await
+    tx.commit().await?;
+    Ok(failed)
 }
 
 struct Attempt {
@@ -527,11 +566,19 @@ impl Drop for Attempt {
         };
         let pool = self.db.clone();
         let key = self.id.clone();
-        tokio::spawn(async move {
-            let _guard = guard;
-            if let Err(error) = fail_receive(&pool, &key).await {
-                tracing::warn!(%error, "Interrupted upload will be recovered");
+        tokio::spawn(
+            async move {
+                let _guard = guard;
+                if let Err(error) = fail_receive(&pool, &key).await {
+                    tracing::warn!(
+                        event = "upload.interrupted_recovery_failed",
+                        share_id = %key,
+                        %error,
+                        "Interrupted upload will be recovered"
+                    );
+                }
             }
-        });
+            .in_current_span(),
+        );
     }
 }

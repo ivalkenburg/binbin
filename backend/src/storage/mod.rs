@@ -129,6 +129,7 @@ impl Storage {
                 .into_iter()
                 .collect();
 
+        let mut orphan_count = 0;
         for (root, published) in [(&self.staging, false), (&self.objects, true)] {
             let mut children = fs::read_dir(root).await?;
             while let Some(entry) = children.next_entry().await? {
@@ -139,11 +140,19 @@ impl Storage {
                 if published && live_shares.contains(key) {
                     continue;
                 }
-                sqlx::query("INSERT OR IGNORE INTO cleanup_jobs(object_key) VALUES (?)")
+                let job = sqlx::query("INSERT OR IGNORE INTO cleanup_jobs(object_key) VALUES (?)")
                     .bind(key)
                     .execute(pool)
                     .await?;
+                orphan_count += job.rows_affected();
             }
+        }
+        if orphan_count > 0 {
+            tracing::info!(
+                event = "storage.recovered",
+                orphan_count,
+                "Queued orphaned storage objects for cleanup"
+            );
         }
         Ok(())
     }
@@ -154,8 +163,14 @@ impl Storage {
             "SELECT object_key FROM upload_requests WHERE state = 'receiving' AND started_at < ? AND object_key IS NOT NULL",
         ).bind(now - upload::STALE_AFTER_MS).fetch_all(pool).await?;
         for key in stale {
-            if let Ok(_guard) = self.lock(&key).try_write_owned() {
-                upload::fail_receive(pool, &key).await?;
+            if let Ok(_guard) = self.lock(&key).try_write_owned()
+                && upload::fail_receive(pool, &key).await?
+            {
+                tracing::warn!(
+                    event = "storage.stale_upload_failed",
+                    object_key = %key,
+                    "Failed stale upload during maintenance"
+                );
             }
         }
 
@@ -180,14 +195,21 @@ impl Storage {
             .await?;
             let result = self.remove(&key, still_published).await;
             if let Err(error) = result {
-                tracing::warn!(%error, "Cleanup will retry");
                 let delay = 1_000_i64 << attempts.min(10);
+                tracing::warn!(
+                    event = "storage.cleanup_retry",
+                    object_key = %key,
+                    attempts,
+                    delay_ms = delay,
+                    %error,
+                    "Cleanup will retry"
+                );
                 sqlx::query("UPDATE cleanup_jobs SET attempts = attempts + 1, due_at = ? WHERE object_key = ?")
                     .bind(now + delay).bind(&key).execute(pool).await?;
             } else {
                 // Keep the job if the CLI revoked the share while only its
                 // staging directory was being removed.
-                sqlx::query(
+                let completed = sqlx::query(
                     "DELETE FROM cleanup_jobs WHERE object_key = ? AND (
                          NOT ? OR EXISTS(SELECT 1 FROM shares WHERE id = cleanup_jobs.object_key AND kind = 'files')
                      )",
@@ -196,6 +218,14 @@ impl Storage {
                 .bind(still_published)
                 .execute(pool)
                 .await?;
+                if completed.rows_affected() != 0 {
+                    tracing::info!(
+                        event = "storage.cleanup_completed",
+                        object_key = %key,
+                        still_published,
+                        "Completed storage cleanup job"
+                    );
+                }
             }
         }
         sqlx::query("DELETE FROM upload_requests WHERE state != 'receiving' AND key_time < ?")
@@ -256,7 +286,11 @@ impl Storage {
                 }
                 _ = interval.tick() => {
                     if let Err(error) = self.maintain(&pool).await {
-                        tracing::warn!(%error, "Storage maintenance failed");
+                        tracing::warn!(
+                            event = "storage.maintenance_failed",
+                            %error,
+                            "Storage maintenance failed"
+                        );
                     }
                 }
             }

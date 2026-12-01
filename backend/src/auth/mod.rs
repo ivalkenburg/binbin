@@ -211,6 +211,11 @@ fn check_owner(headers: &HeaderMap, user: &User) -> Result<()> {
         .get(EXPECTED_OWNER)
         .is_some_and(|expected| expected.as_bytes() != user.id.as_bytes())
     {
+        tracing::warn!(
+            event = "auth.session_changed",
+            user_id = %user.id,
+            "Request rejected due to session owner mismatch"
+        );
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "session_changed",
@@ -258,13 +263,27 @@ pub async fn login(
         password,
     } = json(request)?;
     let name = username(&name).unwrap_or_default();
-    state.auth.permit_attempt(&name)?;
+    if let Err(error) = state.auth.permit_attempt(&name) {
+        tracing::warn!(
+            event = "auth.login_rate_limited",
+            username = %name,
+            "Sign-in rate limited"
+        );
+        return Err(error);
+    }
     let permit = state
         .auth
         .passwords
         .clone()
         .try_acquire_owned()
-        .map_err(|_| rate_limit())?;
+        .map_err(|_| {
+            tracing::warn!(
+                event = "auth.login_rate_limited",
+                username = %name,
+                "Sign-in throttled by password verification concurrency limit"
+            );
+            rate_limit()
+        })?;
     let account: Option<Credentials> =
         sqlx::query_as("SELECT id, username, password_hash FROM users WHERE username = ?")
             .bind(&name)
@@ -287,6 +306,11 @@ pub async fn login(
     .map_err(ApiError::storage)?;
 
     let invalid = || {
+        tracing::warn!(
+            event = "auth.login_failed",
+            username = %name,
+            "Sign-in failed"
+        );
         ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid_credentials",
@@ -310,6 +334,12 @@ pub async fn login(
         return Err(invalid());
     }
     state.auth.clear_name_attempt(&name);
+    tracing::info!(
+        event = "auth.login",
+        user_id = %account.id,
+        username = %account.username,
+        "User signed in"
+    );
     Ok((
         [(header::SET_COOKIE, session_cookie(&state, &value))],
         session_info(&state, &account.id, &account.username),
@@ -332,10 +362,14 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result
         {
             check_owner(&headers, &user)?;
         }
-        sqlx::query("DELETE FROM sessions WHERE digest = ?")
-            .bind(digest(value))
-            .execute(&state.db)
-            .await?;
+        let mut users: Vec<String> =
+            sqlx::query_scalar("DELETE FROM sessions WHERE digest = ? RETURNING user_id")
+                .bind(digest(value))
+                .fetch_all(&state.db)
+                .await?;
+        if let Some(user_id) = users.pop() {
+            tracing::info!(event = "auth.logout", %user_id, "Revoked session");
+        }
     }
     // Revocation is authoritative. A delayed cookie-clearing response could
     // erase a newer login cookie set by another tab.

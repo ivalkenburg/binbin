@@ -9,7 +9,7 @@ use axum::{
 };
 use binbin::{
     auth,
-    config::Config,
+    config::{Config, LogFormat},
     db,
     web::{self, AppState},
 };
@@ -40,6 +40,7 @@ impl Fixture {
             max_file_bytes,
             max_entries,
             max_paste_bytes: 512,
+            log_format: LogFormat::Json,
         };
         let state = AppState::new(config).await.unwrap();
         let app = web::router(state.clone());
@@ -1899,4 +1900,55 @@ async fn valid_logins_do_not_self_lockout_and_failed_attempts_still_throttle() {
         json_body(throttled, StatusCode::TOO_MANY_REQUESTS).await["code"],
         "sign_in_rate_limited"
     );
+}
+
+#[tokio::test]
+async fn request_logs_use_route_templates_and_skip_health_and_assets() {
+    let fixture = Fixture::new().await;
+    let output = tempfile::NamedTempFile::new().unwrap();
+    let _subscriber = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_span_list(false)
+            .with_writer(std::sync::Arc::new(output.reopen().unwrap()))
+            .finish(),
+    );
+    let token = auth::token();
+    let private = format!("/api/public/shares/{token}/files/{}", uuid::Uuid::new_v4());
+    let rejected = fixture
+        .request(Request::post(&private).body(Body::empty()).unwrap())
+        .await;
+    assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+    fixture.get(&format!("/s/{token}"), None).await;
+    fixture.get(&format!("/api/unknown/{token}"), None).await;
+    fixture.get("/healthz", None).await;
+    fixture.get("/readyz", None).await;
+    fixture.get("/assets/index.js", None).await;
+
+    let logs = std::fs::read_to_string(output.path()).unwrap();
+    assert!(!logs.contains(&token));
+    let events: Vec<Value> = logs
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let access: Vec<_> = events
+        .iter()
+        .filter(|event| event["event"] == "http.request")
+        .collect();
+    assert_eq!(access.len(), 3);
+    assert_eq!(
+        access[0]["span"]["path"],
+        "/api/public/shares/{token}/files/{entry_id}"
+    );
+    assert_eq!(access[0]["span"]["method"], "POST");
+    assert_eq!(access[0]["status"], 403);
+    assert_eq!(access[1]["span"]["path"], "/s/{token}");
+    assert_eq!(access[2]["span"]["path"], "unmatched");
+    let denial = events
+        .iter()
+        .find(|event| event["event"] == "security.origin_mismatch")
+        .unwrap();
+    assert!(denial["span"]["request_id"].is_string());
+    assert_eq!(denial["span"], access[0]["span"]);
 }

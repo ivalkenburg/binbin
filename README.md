@@ -27,6 +27,7 @@ Open `http://localhost:8080` and sign in as `alice`. The workspace and public li
 | `BINBIN_MAX_FILE_BYTES` | `1073741824` (1 GiB) | Total file bytes per share. Maximum `4000000000` bytes. |
 | `BINBIN_MAX_ENTRIES` | `1000` | Files and folders per share, including inferred parent folders. Maximum `10000`. |
 | `BINBIN_MAX_PASTE_BYTES` | `1048576` (1 MiB) | UTF-8 bytes per paste. Maximum `16777216`. |
+| `BINBIN_LOG_FORMAT` | `json` | Structured log output format (`json`, `pretty`, or `compact`). Use `RUST_LOG` to adjust verbosity. |
 
 Binbin allows four simultaneous uploads, up to 30 minutes per transfer, with a 60-second body idle timeout and an 8 KiB limit on each multipart header block. It checks free space before staging files and keeps a 64 MiB free-space margin. An interrupted file draft can be retried with the same key for 24 hours. Successful status checks recover a link if the upload committed before its response was lost. When the result is uncertain, Edit draft releases the current selection for editing or shows the original link if publication already succeeded.
 

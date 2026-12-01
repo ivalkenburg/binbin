@@ -1,5 +1,6 @@
 use binbin::{
     cli::{self, Args, Command},
+    logging,
     web::{self, AppState},
 };
 use clap::Parser;
@@ -8,25 +9,30 @@ use clap::Parser;
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     args.config.validate()?;
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "binbin=info".into()),
-        )
-        .init();
     match args.command.unwrap_or(Command::Serve) {
-        Command::Serve => serve(args.config).await,
+        Command::Serve => {
+            logging::init(args.config.log_format);
+            serve(args.config).await
+        }
         Command::User { command } => cli::users(&args.config, command).await,
     }
 }
 
 async fn serve(config: binbin::config::Config) -> anyhow::Result<()> {
+    let log_format = config.log_format;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let app = AppState::new(config).await?;
     let db = app.db.clone();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let worker = tokio::spawn(app.storage.clone().worker(db.clone(), stop_rx));
-    tracing::info!(address = %listener.local_addr()?, "Binbin listening");
+    let address = listener.local_addr()?;
+    tracing::info!(
+        event = "server.start",
+        version = env!("CARGO_PKG_VERSION"),
+        %address,
+        log_format = ?log_format,
+        "Binbin listening"
+    );
     let result = axum::serve(listener, web::router(app))
         .with_graceful_shutdown(shutdown())
         .await;
@@ -34,6 +40,7 @@ async fn serve(config: binbin::config::Config) -> anyhow::Result<()> {
     let _ = worker.await;
     db.close().await;
     result?;
+    tracing::info!(event = "server.stopped", "Binbin stopped");
     Ok(())
 }
 
@@ -49,4 +56,5 @@ async fn shutdown() {
     }
     #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+    tracing::info!(event = "server.shutdown_started", "Binbin shutting down");
 }

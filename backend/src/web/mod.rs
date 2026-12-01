@@ -116,8 +116,8 @@ pub fn router(state: AppState) -> Router {
         )
         .merge(
             Router::new()
-                .route_service("/s/{token}", ServeFile::new(&index))
-                .route_service("/s/{token}/", ServeFile::new(&index))
+                .route("/s/{token}", get(shares::preview::page))
+                .route("/s/{token}/", get(shares::preview::page))
                 .layer(no_store()),
         )
         .nest_service(

@@ -2361,3 +2361,68 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
     assert_eq!(listed["items"][0]["openCount"], 3);
     assert!(listed["items"][0]["lastOpenedAt"].as_i64().unwrap() >= before);
 }
+
+#[tokio::test]
+async fn share_pages_carry_link_preview_tags() {
+    let fixture = Fixture::new().await;
+    std::fs::write(
+        fixture.dir.path().join("index.html"),
+        "<!doctype html><html><head><title>Binbin</title></head><body></body></html>",
+    )
+    .unwrap();
+    let owner = fixture.user("owner").await;
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "<Tom's notes>", "text": "a\nb\nc", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let page = share["url"].as_str().unwrap().replace(ORIGIN, "");
+
+    for path in [page.clone(), format!("{page}/")] {
+        let response = fixture.get(&path, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        let html = String::from_utf8(
+            to_bytes(response.into_body(), 100_000)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html.contains("<title>&lt;Tom&#39;s notes&gt; · Binbin</title>"));
+        assert!(html.contains(r#"<meta property="og:title" content="&lt;Tom&#39;s notes&gt;" />"#));
+        assert!(html.contains(r#"<meta property="og:description" content="Paste · 3 lines" />"#));
+    }
+    // Fetching the page for a preview is not an open.
+    let listed = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"][0]["openCount"], 0);
+
+    sqlx::query("UPDATE shares SET expires_at = 1")
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    for path in [page, "/s/unknown-token".to_owned()] {
+        let html = to_bytes(fixture.get(&path, None).await.into_body(), 100_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            &html[..],
+            b"<!doctype html><html><head><title>Binbin</title></head><body></body></html>"
+        );
+    }
+}

@@ -33,6 +33,8 @@ Binbin allows four simultaneous uploads, up to 30 minutes per transfer, with a 6
 
 File previews and downloads stream from disk. Click a filename to open it in a new tab if the browser can display it, or use the download button to save the original file. ZIP downloads store files without compression. The maximum file, entry, and path sizes keep archives within classic ZIP limits. Folder pickers preserve the paths provided by the browser. Drag and drop also preserves empty directories when the browser exposes them. For portable ZIP extraction, new uploads reject paths that collide after case-insensitive comparison and Unicode normalization.
 
+Link previews in chat apps show the share's name and a short summary, such as the file count and size. Expired and unknown links show a generic preview.
+
 Choose when a link expires before creating it: after 1 hour, 1 day, 7 days, 30 days, or never. An expired link stops working immediately, and Binbin's cleanup worker deletes the share and its files shortly afterward.
 
 Active shares shows how many times each link was opened and when it was last opened. Opening the public page counts. Your own visits while signed in do not. Use the actions menu to edit a share's name or expiry. Its existing link continues to work.

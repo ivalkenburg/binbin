@@ -14,6 +14,7 @@ macro_rules! live {
 
 pub mod download;
 mod manifest;
+pub mod preview;
 pub mod upload;
 
 use axum::{

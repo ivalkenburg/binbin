@@ -207,6 +207,7 @@ pub struct Page {
     items: Vec<OwnedShare>,
     next: Option<String>,
     total: i64,
+    next_expiry_in_ms: Option<i64>,
 }
 
 pub async fn list(
@@ -241,10 +242,10 @@ pub async fn list(
     let search = query.q.trim().to_lowercase();
     let now = db::now();
     let mut tx = state.db.begin().await?;
-    let total: i64 = if search.is_empty() {
+    let (total, next_expiry): (i64, Option<i64>) = if search.is_empty() {
         if let Some(kind) = kind {
-            sqlx::query_scalar(concat!(
-                "SELECT count(*) FROM shares WHERE owner_id = ? AND kind = ? AND ",
+            sqlx::query_as(concat!(
+                "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND kind = ? AND ",
                 live!()
             ))
             .bind(&owner.id)
@@ -253,8 +254,8 @@ pub async fn list(
             .fetch_one(&mut *tx)
             .await?
         } else {
-            sqlx::query_scalar(concat!(
-                "SELECT count(*) FROM shares WHERE owner_id = ? AND ",
+            sqlx::query_as(concat!(
+                "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND ",
                 live!()
             ))
             .bind(&owner.id)
@@ -263,8 +264,8 @@ pub async fn list(
             .await?
         }
     } else {
-        sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ",
+        sqlx::query_as(concat!(
+            "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ",
             live!()
         ))
         .bind(&owner.id)
@@ -341,6 +342,7 @@ pub async fn list(
             .collect(),
         next,
         total,
+        next_expiry_in_ms: next_expiry.map(|deadline| (deadline - db::now()).max(0)),
     }))
 }
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import type { OwnedShare } from '../src/lib/shares'
 
 async function signIn(page: Page, name = 'alice') {
   await page.goto('/')
@@ -613,4 +614,43 @@ test('renames a file share and opens its files inline or as downloads', async ({
   } finally {
     await recipient.close()
   }
+})
+
+test('refreshes active shares and clears the ready link at expiry', async ({ page }) => {
+  await page.clock.install()
+  await signIn(page)
+  const lifetime = 60_000
+  const createdAt = await page.evaluate(() => Date.now())
+  const share: OwnedShare = {
+    id: 'expiry-fixture', title: 'Expiring workspace paste', kind: 'paste', url: '/s/expiry-fixture',
+    createdAt, expiresAt: createdAt + lifetime, fileCount: 0, totalBytes: 0, lineCount: 1,
+    hasFolders: false, openCount: 0, lastOpenedAt: null,
+  }
+  let published = false
+  let expired = false
+  await page.route('**/api/shares/pastes', async (route) => {
+    expect(route.request().postDataJSON().expiresIn).toBe('1h')
+    published = true
+    await route.fulfill({ status: 201, json: share })
+  })
+  await page.route((url) => url.pathname === '/api/shares', (route) => {
+    const active = published && !expired
+    return route.fulfill({ json: {
+      items: active ? [share] : [], next: null, total: active ? 1 : 0,
+      nextExpiryInMs: active ? lifetime : null,
+    } })
+  })
+
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Text or code').fill('expiring example')
+  await page.getByRole('combobox', { name: 'Link expires' }).click()
+  await page.getByRole('option', { name: 'Expires in 1 hour' }).click()
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await expect(page.getByRole('heading', { name: 'Your link is ready' })).toBeVisible()
+  await expect(page.getByRole('link', { name: share.title })).toBeVisible()
+
+  expired = true
+  await page.clock.fastForward(lifetime + 1000)
+  await expect(page.getByText('No active shares')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
 })

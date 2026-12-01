@@ -12,7 +12,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { deleteShare, updateShare } from '@/lib/api'
-import { expiresIn, expiries, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
+import { atExpiry, expiresIn, expiries, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
 
 export function Workspace({ ownerId, limits, copy, notify }: {
   ownerId: string
@@ -42,6 +42,13 @@ export function Workspace({ ownerId, limits, copy, notify }: {
     document.addEventListener('visibilitychange', refreshVisible)
     return () => document.removeEventListener('visibilitychange', refreshVisible)
   }, [])
+
+  useEffect(() => {
+    if (created?.expiresAt == null) return
+    return atExpiry(created.expiresAt, () => {
+      setCreated((current) => current === created ? null : current)
+    })
+  }, [created])
 
   async function confirmEdit(event: FormEvent) {
     event.preventDefault()

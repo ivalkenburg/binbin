@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, type OwnedShare } from '@/lib/shares'
+import { atExpiry, expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, type OwnedShare } from '@/lib/shares'
 import { listShares, type SharePage } from '@/lib/api'
 
 type ShareListProps = {
@@ -40,7 +40,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
         const page = await listShares(ownerId, search, filter, cursor, controller.signal)
         if (controller.signal.aborted) return
         if (!search && filter === 'all') setHasShares(page.total > 0)
-        if (cursor && !page.items.length && page.total > 0) {
+        if (cursor && !page.items.length) {
           setCursors({ version, items: [] })
           return
         }
@@ -58,6 +58,11 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
     }, search && !cursor ? 150 : 0)
     return () => { controller.abort(); window.clearTimeout(delay) }
   }, [ownerId, search, filter, cursor, version, queryKey, fetchKey])
+
+  useEffect(() => {
+    if (page?.nextExpiryInMs == null) return
+    return atExpiry(Date.now() + page.nextExpiryInMs, () => setReload((count) => count + 1))
+  }, [page])
 
   function navigate(items: string[]) {
     setCursors({ version, items })

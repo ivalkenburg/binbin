@@ -2230,6 +2230,31 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
         files_created + 7 * 24 * hour
     );
 
+    for (query, expected) in [
+        ("limit=1", created + hour),
+        ("kind=files", files_created + 7 * 24 * hour),
+    ] {
+        let before = db::now();
+        let list = json_body(
+            fixture
+                .get(&format!("/api/shares?{query}"), Some(&owner))
+                .await,
+            StatusCode::OK,
+        )
+        .await;
+        let remaining = list["nextExpiryInMs"].as_i64().unwrap();
+        assert!((expected - db::now()..=expected - before).contains(&remaining));
+    }
+    let never_list = json_body(
+        fixture
+            .get("/api/shares?kind=paste&q=kept", Some(&owner))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(never_list["total"], 1);
+    assert!(never_list["nextExpiryInMs"].is_null());
+
     // Editing keeps the expiry unless a new preset is chosen.
     let route = format!("/api/shares/{}", paste["id"].as_str().unwrap());
     let renamed = json_body(
@@ -2291,6 +2316,7 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     .await;
     assert_eq!(list["total"], 1);
     assert_eq!(list["items"][0]["id"], never["id"]);
+    assert!(list["nextExpiryInMs"].is_null());
     assert_eq!(
         fixture
             .json("PATCH", &route, Some(&owner), json!({"expiresIn": "1d"}))

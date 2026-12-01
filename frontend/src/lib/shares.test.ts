@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
+  atExpiry, droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
   pasteFilename, pastePage, pasteStats, relativeDate, utf8Bytes, validateSelection,
 } from './shares'
 import { newRetryKey } from './upload'
@@ -218,4 +218,20 @@ describe('expiresIn', () => {
     expect(expiresSoon(now + 86_399_000, now)).toBe(true)
     expect(expiresSoon(now + 86_400_000, now)).toBe(false)
   })
+})
+
+it('waits for the full thirty-day expiry even when it exceeds one timer delay', () => {
+  vi.useFakeTimers()
+  try {
+    const lifetime = 30 * 86_400_000
+    const expired = vi.fn()
+    const cancel = atExpiry(Date.now() + lifetime, expired)
+    vi.advanceTimersByTime(lifetime - 1)
+    expect(expired).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(expired).toHaveBeenCalledOnce()
+    cancel()
+  } finally {
+    vi.useRealTimers()
+  }
 })

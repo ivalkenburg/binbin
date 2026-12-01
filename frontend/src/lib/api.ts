@@ -56,7 +56,7 @@ function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string)
 }
 
 export type Session = { userId: string; username: string; limits: Limits }
-export type SharePage = { items: OwnedShare[]; total: number; next: string | null }
+export type SharePage = { items: OwnedShare[]; total: number; next: string | null; nextExpiryInMs: number | null }
 export type UploadStatus =
   | { state: 'committed'; share: OwnedShare }
   | { state: 'receiving' | 'failed' | 'missing' | 'revoked' | 'expired' }

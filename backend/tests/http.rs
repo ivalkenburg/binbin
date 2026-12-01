@@ -2573,11 +2573,36 @@ async fn share_pages_carry_link_preview_tags() {
     .await;
     assert_eq!(listed["items"][0]["openCount"], 0);
 
+    let content = [0; 1024];
+    let files = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(
+                    draft("data.bin", content.len()),
+                    &[("file-0", &content)],
+                )),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let file_page = files["url"].as_str().unwrap().replace(ORIGIN, "");
+    let response = fixture.get(&file_page, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = to_bytes(response.into_body(), 100_000).await.unwrap();
+    assert!(
+        std::str::from_utf8(&html)
+            .unwrap()
+            .contains(r#"<meta property="og:description" content="1 file · 1 KiB" />"#)
+    );
+
     sqlx::query("UPDATE shares SET expires_at = 1")
         .execute(&fixture.state.db)
         .await
         .unwrap();
-    for path in [page, "/s/unknown-token".to_owned()] {
+    for path in [page, file_page, "/s/unknown-token".to_owned()] {
         let html = to_bytes(fixture.get(&path, None).await.into_body(), 100_000)
             .await
             .unwrap();

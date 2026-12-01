@@ -9,9 +9,16 @@ use axum::{
 
 use crate::{db, web::AppState};
 
-use super::Share;
-
 const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+
+#[derive(sqlx::FromRow)]
+struct Preview {
+    title: String,
+    kind: String,
+    file_count: i64,
+    total_bytes: i64,
+    line_count: i64,
+}
 
 fn format_size(bytes: i64) -> String {
     if bytes < 1024 {
@@ -35,7 +42,7 @@ fn plural(count: i64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-fn summary(share: &Share) -> String {
+fn summary(share: &Preview) -> String {
     if share.kind == "paste" {
         format!("Paste · {}", plural(share.line_count, "line", "lines"))
     } else {
@@ -63,7 +70,7 @@ fn escape(text: &str) -> String {
 }
 
 /// Adds Open Graph tags for a share to the app shell's `<head>`.
-fn with_preview(shell: &str, share: &Share) -> String {
+fn with_preview(shell: &str, share: &Preview) -> String {
     let title = escape(&share.title);
     let description = escape(&summary(share));
     let tags = format!(
@@ -85,10 +92,8 @@ fn with_preview(shell: &str, share: &Share) -> String {
 async fn shell(state: &AppState, token: &str) -> std::io::Result<String> {
     let shell = tokio::fs::read_to_string(state.config.static_dir.join("index.html")).await?;
     // Expired and unknown links get the generic shell so no title leaks.
-    let share: Option<Share> = sqlx::query_as(concat!(
-        "SELECT ",
-        share_columns!(),
-        " FROM shares WHERE token = ? AND ",
+    let share: Option<Preview> = sqlx::query_as(concat!(
+        "SELECT title, kind, file_count, total_bytes, line_count FROM shares WHERE token = ? AND ",
         live!()
     ))
     .bind(token)

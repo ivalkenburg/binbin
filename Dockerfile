@@ -3,10 +3,12 @@ WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+ARG BINBIN_VERSION
 RUN npm run build
 
 FROM rust:1.99.1-bookworm AS backend
 ARG TARGETARCH
+ARG BINBIN_VERSION
 WORKDIR /build
 COPY backend/ ./
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

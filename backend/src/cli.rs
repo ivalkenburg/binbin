@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 use crate::{auth, config::Config, db};
 
 #[derive(Parser)]
-#[command(version)]
+#[command(version = crate::VERSION)]
 pub struct Args {
     #[command(flatten)]
     pub config: Config,

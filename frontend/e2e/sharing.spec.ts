@@ -518,7 +518,10 @@ test('preserves search focus after zero-result clears and keeps pagination on ta
 })
 
 test('renames a file share and opens its files inline or as downloads', async ({ page, browser }) => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+  const versionLabel = `binbin v${process.env.BINBIN_VERSION || pkg.version}`
   await signIn(page)
+  await expect(page.getByRole('contentinfo')).toHaveText(versionLabel)
   const titleInput = page.getByLabel('Share name (optional)')
   await expect(titleInput).toBeVisible()
 
@@ -555,6 +558,7 @@ test('renames a file share and opens its files inline or as downloads', async ({
     const reader = await recipient.newPage()
     await reader.goto(url)
     await expect(reader.getByRole('heading', { name: renamedTitle })).toBeVisible()
+    await expect(reader.getByRole('contentinfo')).toHaveText(versionLabel)
 
     // Clicking filename opens inline in a new tab
     const txtPopupPromise = recipient.waitForEvent('page')

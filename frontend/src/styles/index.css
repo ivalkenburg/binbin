@@ -62,12 +62,36 @@
 
 .skip-link:focus { translate: 0; }
 
+.app-shell {
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+}
+
+.app-shell > main { flex: 1 0 auto; }
+
+.app-shell[data-centered="true"] {
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+}
+
+.app-shell[data-centered="true"] > main { grid-row: 2; }
+.app-shell[data-centered="true"] > .site-footer { grid-row: 3; align-self: end; }
+
+.site-footer {
+  padding: 16px 24px 20px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: center;
+}
+
 .page-frame {
   width: min(100% - 88px, 1040px);
   margin-inline: auto;
 }
 
-.content { padding-block: 35px 52px; }
+.content { padding-block: 35px 36px; }
 
 .page-heading { margin-bottom: 23px; }
 
@@ -94,7 +118,6 @@ h1 {
 
 .login-page {
   display: grid;
-  min-height: 100dvh;
   place-items: center;
   padding: 24px;
 }

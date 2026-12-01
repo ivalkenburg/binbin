@@ -28,7 +28,7 @@ async fn serve(config: binbin::config::Config) -> anyhow::Result<()> {
     let address = listener.local_addr()?;
     tracing::info!(
         event = "server.start",
-        version = env!("CARGO_PKG_VERSION"),
+        version = binbin::VERSION,
         %address,
         log_format = ?log_format,
         "Binbin listening"

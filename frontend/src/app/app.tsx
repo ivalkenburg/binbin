@@ -199,8 +199,10 @@ export function App() {
     }
   }
 
+  const centeredPage = !loadError && !recipientRoute && !session
+
   return (
-    <>
+    <div className="app-shell" data-centered={centeredPage || undefined}>
       {(recipientRoute || session) && (
         <>
           <a className="skip-link" href="#main-content">Skip to content</a>
@@ -223,6 +225,7 @@ export function App() {
       ) : (
         <SignIn confirming={confirmingSignIn} confirmationError={signInError} onSignIn={() => refreshTabs('sign-in')} />
       )}
+      <footer className="site-footer">binbin v{__APP_VERSION__}</footer>
       <div className="toast-region" role="status" aria-live="polite">
         {toast && (
           <div className="toast" data-error={Boolean(toast.error)}>
@@ -232,6 +235,6 @@ export function App() {
           </div>
         )}
       </div>
-    </>
+    </div>
   )
 }

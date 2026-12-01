@@ -143,38 +143,6 @@ impl Share {
             share: self,
         }
     }
-
-    /// Counts an open by anyone other than the owner. A failure only skips the count.
-    async fn record_open(&self, state: &AppState, headers: &HeaderMap) {
-        let record = async {
-            if auth::viewer(state, headers)
-                .await?
-                .is_some_and(|viewer| viewer.id == self.owner_id)
-            {
-                return Ok(());
-            }
-            sqlx::query(
-                "UPDATE shares SET open_count = open_count + 1,
-                 last_opened_at = max(coalesce(last_opened_at, ?1), ?1) WHERE id = ?2",
-            )
-            .bind(db::now())
-            .bind(&self.id)
-            .execute(&state.db)
-            .await?;
-            Ok::<_, ApiError>(())
-        };
-        // A busy writer must not delay content that was already read successfully.
-        if !matches!(
-            tokio::time::timeout(OPEN_RECORD_TIMEOUT, record).await,
-            Ok(Ok(()))
-        ) {
-            tracing::warn!(
-                event = "share.open_not_recorded",
-                share_id = %self.id,
-                "Could not confirm share open count"
-            );
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -577,6 +545,37 @@ pub struct PublicShare {
     entries: Option<Vec<Entry>>,
 }
 
+async fn record_open(state: &AppState, headers: &HeaderMap, share_id: &str, owner_id: &str) {
+    let record = async {
+        if auth::viewer(state, headers)
+            .await?
+            .is_some_and(|viewer| viewer.id == owner_id)
+        {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE shares SET open_count = open_count + 1,
+             last_opened_at = max(coalesce(last_opened_at, ?1), ?1) WHERE id = ?2",
+        )
+        .bind(db::now())
+        .bind(share_id)
+        .execute(&state.db)
+        .await?;
+        Ok::<_, ApiError>(())
+    };
+    // A busy writer must not delay content that was already read successfully.
+    if !matches!(
+        tokio::time::timeout(OPEN_RECORD_TIMEOUT, record).await,
+        Ok(Ok(()))
+    ) {
+        tracing::warn!(
+            event = "share.open_not_confirmed",
+            %share_id,
+            "Could not confirm share open count"
+        );
+    }
+}
+
 pub async fn public(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -613,7 +612,7 @@ pub async fn public(
     };
     tx.commit().await?;
     if method == Method::GET {
-        share.record_open(&state, &headers).await;
+        record_open(&state, &headers, &share.id, &share.owner_id).await;
         tracing::info!(
             event = "share.viewed",
             share_id = %share.id,
@@ -636,10 +635,10 @@ pub async fn raw(
     headers: HeaderMap,
     method: Method,
 ) -> Result<Response> {
-    let share: Share = sqlx::query_as(concat!(
-        "SELECT ",
-        share_columns!(),
-        " FROM shares WHERE token = ? AND kind = 'paste' AND ",
+    let (id, owner_id, body): (String, String, String) = sqlx::query_as(concat!(
+        "SELECT shares.id, shares.owner_id, pastes.body
+         FROM shares JOIN pastes ON pastes.share_id = shares.id
+         WHERE token = ? AND kind = 'paste' AND ",
         live!()
     ))
     .bind(token)
@@ -647,16 +646,11 @@ pub async fn raw(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(ApiError::missing)?;
-    let body: String = sqlx::query_scalar("SELECT body FROM pastes WHERE share_id = ?")
-        .bind(&share.id)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(ApiError::missing)?;
     if method == Method::GET {
-        share.record_open(&state, &headers).await;
+        record_open(&state, &headers, &id, &owner_id).await;
         tracing::info!(
             event = "share.viewed",
-            share_id = %share.id,
+            share_id = %id,
             kind = "paste",
             raw = true,
             "Viewed raw paste"

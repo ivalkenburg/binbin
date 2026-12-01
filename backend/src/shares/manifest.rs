@@ -9,16 +9,19 @@ use crate::{
     web::error::{ApiError, Result},
 };
 
-use super::{Entry, title};
+use super::{Entry, Expiry, title};
 
 pub const MAX_PATH_BYTES: usize = 1024;
 // A path's metadata is bounded even when JSON escapes every byte.
 pub const ENVELOPE_PER_ENTRY: usize = MAX_PATH_BYTES * 6 + 512;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Manifest {
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    expires_in: Expiry,
     entries: Vec<ManifestEntry>,
 }
 
@@ -38,6 +41,7 @@ enum DraftEntry {
 
 pub struct Validated {
     pub title: String,
+    pub expires_in: Expiry,
     pub total: u64,
     pub entries: Vec<Entry>,
     pub expected: HashMap<String, usize>,
@@ -204,6 +208,7 @@ pub fn validate(config: &Config, bytes: &[u8]) -> Result<Validated> {
         .collect();
     Ok(Validated {
         title,
+        expires_in: manifest.expires_in,
         total,
         entries,
         expected,

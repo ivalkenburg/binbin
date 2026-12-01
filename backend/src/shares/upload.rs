@@ -96,12 +96,15 @@ async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
             let Some(id) = share else {
                 return Ok(Status::Revoked);
             };
-            let share: Option<Share> = sqlx::query_as(
-                "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
-                 FROM shares WHERE id = ? AND owner_id = ?",
-            )
+            let share: Option<Share> = sqlx::query_as(concat!(
+                "SELECT ",
+                share_columns!(),
+                " FROM shares WHERE id = ? AND owner_id = ? AND ",
+                live!()
+            ))
             .bind(id)
             .bind(&owner.id)
+            .bind(db::now())
             .fetch_optional(&state.db)
             .await?;
             Ok(share.map_or(Status::Revoked, |share| Status::Committed {
@@ -492,6 +495,7 @@ async fn publish(
 ) -> Result<()> {
     share.title = manifest.title;
     share.created_at = db::now();
+    share.expires_at = manifest.expires_in.from(share.created_at);
     share.file_count = manifest
         .entries
         .iter()

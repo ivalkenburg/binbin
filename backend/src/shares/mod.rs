@@ -1,3 +1,17 @@
+// Every query that loads a `Share` selects these columns.
+macro_rules! share_columns {
+    () => {
+        "id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders, expires_at"
+    };
+}
+
+// Expired shares stay invisible even before maintenance deletes them.
+macro_rules! live {
+    () => {
+        "(expires_at IS NULL OR expires_at > ?)"
+    };
+}
+
 pub mod download;
 mod manifest;
 pub mod upload;
@@ -39,6 +53,36 @@ pub struct Share {
     pub total_bytes: i64,
     pub line_count: i64,
     pub has_folders: bool,
+    pub expires_at: Option<i64>,
+}
+
+/// A preset lifetime chosen when creating or editing a share.
+#[derive(Clone, Copy, Default, Deserialize)]
+pub enum Expiry {
+    #[serde(rename = "1h")]
+    Hour,
+    #[serde(rename = "1d")]
+    Day,
+    #[serde(rename = "7d")]
+    Week,
+    #[serde(rename = "30d")]
+    Month,
+    #[default]
+    #[serde(rename = "never")]
+    Never,
+}
+
+impl Expiry {
+    pub fn from(self, now: i64) -> Option<i64> {
+        const HOUR: i64 = 60 * 60 * 1000;
+        match self {
+            Self::Hour => Some(now + HOUR),
+            Self::Day => Some(now + 24 * HOUR),
+            Self::Week => Some(now + 7 * 24 * HOUR),
+            Self::Month => Some(now + 30 * 24 * HOUR),
+            Self::Never => None,
+        }
+    }
 }
 
 impl Share {
@@ -53,16 +97,18 @@ impl Share {
             total_bytes: 0,
             line_count: 0,
             has_folders: false,
+            expires_at: None,
         }
     }
 
     async fn insert(&self, tx: &mut Transaction<'_, Sqlite>, owner: &User) -> Result<()> {
         sqlx::query(
-            "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, file_count, total_bytes, line_count, has_folders)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, file_count, total_bytes, line_count, has_folders, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ).bind(&self.id).bind(&owner.id).bind(&self.token).bind(&self.title)
             .bind(self.title.to_lowercase()).bind(&self.kind).bind(self.created_at)
             .bind(self.file_count).bind(self.total_bytes).bind(self.line_count).bind(self.has_folders)
+            .bind(self.expires_at)
             .execute(&mut **tx).await.map_err(|error| {
                 if error.as_database_error().is_some_and(|db| db.is_foreign_key_violation()) {
                     ApiError::unauthorized()
@@ -141,28 +187,39 @@ pub async fn list(
     };
     let kind = query.kind.as_deref();
     let search = query.q.trim().to_lowercase();
+    let now = db::now();
     let mut tx = state.db.begin().await?;
     let total: i64 = if search.is_empty() {
         if let Some(kind) = kind {
-            sqlx::query_scalar("SELECT count(*) FROM shares WHERE owner_id = ? AND kind = ?")
-                .bind(&owner.id)
-                .bind(kind)
-                .fetch_one(&mut *tx)
-                .await?
+            sqlx::query_scalar(concat!(
+                "SELECT count(*) FROM shares WHERE owner_id = ? AND kind = ? AND ",
+                live!()
+            ))
+            .bind(&owner.id)
+            .bind(kind)
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await?
         } else {
-            sqlx::query_scalar("SELECT count(*) FROM shares WHERE owner_id = ?")
-                .bind(&owner.id)
-                .fetch_one(&mut *tx)
-                .await?
+            sqlx::query_scalar(concat!(
+                "SELECT count(*) FROM shares WHERE owner_id = ? AND ",
+                live!()
+            ))
+            .bind(&owner.id)
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await?
         }
     } else {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0",
-        )
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ",
+            live!()
+        ))
         .bind(&owner.id)
         .bind(kind)
         .bind(kind)
         .bind(&search)
+        .bind(now)
         .fetch_one(&mut *tx)
         .await?
     };
@@ -170,25 +227,31 @@ pub async fn list(
         Vec::new()
     } else if search.is_empty() {
         if let Some(kind) = kind {
-            sqlx::query_as(
-                "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
-                 FROM shares WHERE owner_id = ? AND kind = ?
-                 AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
-            )
+            sqlx::query_as(concat!(
+                "SELECT ",
+                share_columns!(),
+                " FROM shares WHERE owner_id = ? AND kind = ? AND ",
+                live!(),
+                " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
+            ))
             .bind(&owner.id)
             .bind(kind)
+            .bind(now)
             .bind(time)
             .bind(id)
             .bind(query.limit + 1)
             .fetch_all(&mut *tx)
             .await?
         } else {
-            sqlx::query_as(
-                "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
-                 FROM shares WHERE owner_id = ?
-                 AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
-            )
+            sqlx::query_as(concat!(
+                "SELECT ",
+                share_columns!(),
+                " FROM shares WHERE owner_id = ? AND ",
+                live!(),
+                " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
+            ))
             .bind(&owner.id)
+            .bind(now)
             .bind(time)
             .bind(id)
             .bind(query.limit + 1)
@@ -196,15 +259,16 @@ pub async fn list(
             .await?
         }
     } else {
-        sqlx::query_as(
-            "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
-             FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0
-             AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
-        )
+        sqlx::query_as(concat!(
+            "SELECT ", share_columns!(),
+            " FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ", live!(),
+            " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
+        ))
         .bind(&owner.id)
         .bind(kind)
         .bind(kind)
         .bind(&search)
+        .bind(now)
         .bind(time)
         .bind(id)
         .bind(query.limit + 1)
@@ -229,11 +293,14 @@ pub async fn list(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PasteDraft {
     #[serde(default)]
     title: String,
     text: String,
     language: String,
+    #[serde(default)]
+    expires_in: Expiry,
 }
 
 fn checked_title(input: &str) -> Result<&str> {
@@ -278,6 +345,7 @@ async fn create_paste(
         title: input,
         text,
         language,
+        expires_in,
     } = json(request)?;
     if text.len() > state.config.max_paste_bytes {
         return Err(ApiError::limit(
@@ -314,6 +382,7 @@ async fn create_paste(
         .take(60)
         .collect();
     let mut share = Share::new(title(&input, &fallback)?, "paste");
+    share.expires_at = expires_in.from(share.created_at);
     let lines = text
         .strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
@@ -349,43 +418,61 @@ async fn create_paste(
 }
 
 #[derive(Deserialize)]
-struct RenameDraft {
-    title: String,
+#[serde(rename_all = "camelCase")]
+struct ShareEdit {
+    title: Option<String>,
+    expires_in: Option<Expiry>,
 }
 
 pub fn item_route() -> MethodRouter<AppState> {
-    patch(rename)
+    patch(update)
         .delete(delete)
         .layer(DefaultBodyLimit::max(4096))
 }
 
-async fn rename(
+async fn update(
     State(state): State<AppState>,
     owner: User,
     Path(id): Path<String>,
-    request: std::result::Result<Json<RenameDraft>, JsonRejection>,
+    request: std::result::Result<Json<ShareEdit>, JsonRejection>,
 ) -> Result<Json<OwnedShare>> {
-    let RenameDraft { title: input } = json(request)?;
-    let next_title = checked_title(&input)?;
-    if next_title.is_empty() {
+    let ShareEdit {
+        title: input,
+        expires_in,
+    } = json(request)?;
+    let next_title = input.as_deref().map(checked_title).transpose()?;
+    if next_title.is_some_and(str::is_empty) {
         return Err(ApiError::invalid("Enter a share name."));
     }
-    let mut updated: Vec<Share> = sqlx::query_as(
-        "UPDATE shares SET title = ?, search_title = ? WHERE id = ? AND owner_id = ?
-         RETURNING id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders",
-    )
+    if next_title.is_none() && expires_in.is_none() {
+        return Err(ApiError::invalid("Choose a change to save."));
+    }
+    let now = db::now();
+    let mut updated: Vec<Share> = sqlx::query_as(concat!(
+        "UPDATE shares SET title = coalesce(?, title), search_title = coalesce(?, search_title),
+         expires_at = CASE WHEN ? THEN ? ELSE expires_at END
+         WHERE id = ? AND owner_id = ? AND ",
+        live!(),
+        " RETURNING ",
+        share_columns!()
+    ))
     .bind(next_title)
-    .bind(next_title.to_lowercase())
+    .bind(next_title.map(str::to_lowercase))
+    .bind(expires_in.is_some())
+    .bind(expires_in.and_then(|expiry| expiry.from(now)))
     .bind(&id)
     .bind(&owner.id)
+    .bind(now)
     .fetch_all(&state.db)
     .await?;
     let share = updated.pop().ok_or_else(ApiError::missing)?;
     tracing::info!(
-        event = "share.renamed",
+        event = "share.updated",
         share_id = %share.id,
         user_id = %owner.id,
-        "Renamed share"
+        renamed = next_title.is_some(),
+        expires_at = share.expires_at,
+        "Updated share"
     );
     Ok(Json(share.owned(&state.public_origin)))
 }
@@ -441,10 +528,14 @@ pub async fn public(
     Path(token): Path<String>,
 ) -> Result<Json<PublicShare>> {
     let mut tx = state.db.begin().await?;
-    let share: Share = sqlx::query_as(
-        "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders FROM shares WHERE token = ?",
-    )
+    let share: Share = sqlx::query_as(concat!(
+        "SELECT ",
+        share_columns!(),
+        " FROM shares WHERE token = ? AND ",
+        live!()
+    ))
     .bind(token)
+    .bind(db::now())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(ApiError::missing)?;

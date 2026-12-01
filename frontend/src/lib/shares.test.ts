@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  droppedEntries, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
+  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
   pasteFilename, pastePage, pasteStats, relativeDate, utf8Bytes, validateSelection,
 } from './shares'
 import { newRetryKey } from './upload'
@@ -194,5 +194,21 @@ describe('paste pagination', () => {
     expect(pastePage(content, index, 0)).toEqual(['first'])
     expect(pastePage(content, index, 1)).toEqual([''])
     expect(pastePage(content, index, 2)).toEqual([''])
+  })
+})
+
+describe('expiresIn', () => {
+  const now = Date.UTC(2026, 0, 1)
+  it('rounds the remaining time down to the largest whole unit', () => {
+    expect(expiresIn(now + 30_000, now)).toBe('in 1m')
+    expect(expiresIn(now + 59 * 60_000, now)).toBe('in 59m')
+    expect(expiresIn(now + 3 * 3_600_000 + 1, now)).toBe('in 3h')
+    expect(expiresIn(now + 7 * 86_400_000, now)).toBe('in 7d')
+    expect(expiresIn(now, now)).toBeNull()
+  })
+
+  it('flags shares that expire within a day', () => {
+    expect(expiresSoon(now + 86_399_000, now)).toBe(true)
+    expect(expiresSoon(now + 86_400_000, now)).toBe(false)
   })
 })

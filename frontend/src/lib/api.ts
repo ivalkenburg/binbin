@@ -1,4 +1,4 @@
-import type { Language, Limits, OwnedShare, PublicShare } from '@/lib/shares'
+import type { Expiry, Language, Limits, OwnedShare, PublicShare } from '@/lib/shares'
 
 export class ApiError extends Error {
   code: string
@@ -76,8 +76,8 @@ export function listShares(ownerId: string, query: string, kind: string, before:
   if (before) params.set('before', before)
   return request<SharePage>('/shares?' + params, { headers: { [OWNER_HEADER]: ownerId }, signal })
 }
-export const createPaste = (ownerId: string, title: string, text: string, language: Language, signal?: AbortSignal) =>
-  request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language }, ownerId), signal })
+export const createPaste = (ownerId: string, title: string, text: string, language: Language, expiresIn: Expiry, signal?: AbortSignal) =>
+  request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language, expiresIn }, ownerId), signal })
 export const renameShare = (ownerId: string, id: string, title: string) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', { title }, ownerId))
 export async function deleteShare(ownerId: string, id: string) {

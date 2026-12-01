@@ -151,6 +151,7 @@ describe('sendFiles', () => {
       'owner-1',
       'key-1',
       'Bundle',
+      '7d',
       [{ path: 'empty-dir' }, { path: 'a.txt', blob: new Blob(['hello']) }],
       (transfer) => transfers.push(transfer),
     )
@@ -159,6 +160,7 @@ describe('sendFiles', () => {
     expect(xhr.headers.get('Idempotency-Key')).toBe('key-1')
     expect(JSON.parse(String(xhr.body?.get('manifest')))).toEqual({
       title: 'Bundle',
+      expiresIn: '7d',
       entries: [
         { path: 'empty-dir', kind: 'directory' },
         { path: 'a.txt', kind: 'file', part: 'file-1', size: 5 },
@@ -178,11 +180,11 @@ describe('sendFiles', () => {
       { phase: 'saving', loaded: 10, total: 10, percent: 100 },
     ])
 
-    const canceled = sendFiles('owner-1', 'key-2', '', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    const canceled = sendFiles('owner-1', 'key-2', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
     canceled.cancel()
     await expect(canceled.outcome).rejects.toMatchObject({ code: 'upload_canceled', retryable: true })
 
-    const timedOut = sendFiles('owner-1', 'key-3', '', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    const timedOut = sendFiles('owner-1', 'key-3', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
     instances[2].dispatch('timeout')
     await expect(timedOut.outcome).rejects.toMatchObject({ code: 'upload_timeout', retryable: true })
   })

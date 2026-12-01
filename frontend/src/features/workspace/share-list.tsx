@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Archive, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
+import { Archive, Clock, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { fileLabel, formatSize, relativeDate, type OwnedShare } from '@/lib/shares'
+import { expiresIn, expiresSoon, fileLabel, formatSize, relativeDate, type OwnedShare } from '@/lib/shares'
 import { listShares, type SharePage } from '@/lib/api'
 
 type ShareListProps = {
@@ -141,6 +141,8 @@ function ShareRow({ share, onCopy, onRename, onDelete }: {
     : `${fileLabel(share.fileCount)} · ${formatSize(share.totalBytes)}`
   const date = new Date(share.createdAt)
   const relative = relativeDate(share.createdAt)
+  const left = share.expiresAt === null ? null : expiresIn(share.expiresAt)
+  const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
   return (
     <TableRow>
       <TableCell>
@@ -148,13 +150,20 @@ function ShareRow({ share, onCopy, onRename, onDelete }: {
           <span className="type-icon" data-type={share.kind}><Icon size={16} aria-hidden="true" /></span>
           <span className="share-name-text">
             <span>{share.title}</span>
-            <span className="mobile-share-details">{type} · {details} · {relative}</span>
+            <span className="mobile-share-details">{type} · {details} · {relative}{left && ` · expires ${left}`}</span>
           </span>
         </a>
       </TableCell>
       <TableCell className="share-type-col"><span className="type-label">{type}</span></TableCell>
       <TableCell className="share-details-col">{details}</TableCell>
-      <TableCell className="share-date-col"><time dateTime={date.toISOString()} title={date.toLocaleString()}>{relative}</time></TableCell>
+      <TableCell className="share-date-col">
+        <time dateTime={date.toISOString()} title={date.toLocaleString()}>{relative}</time>
+        {expires && left && (
+          <span className="share-expiry" data-soon={expiresSoon(expires.getTime())} title={`Expires ${expires.toLocaleString()}`}>
+            {expiresSoon(expires.getTime()) && <Clock size={12} aria-hidden="true" />}expires {left}
+          </span>
+        )}
+      </TableCell>
       <TableCell className="share-actions-col">
         <div className="row-actions">
           <Button variant="ghost" size="icon-sm" type="button" aria-label={`Copy link for ${share.title}`} title="Copy link" onClick={() => onCopy(share)}><Copy /></Button>

@@ -253,6 +253,7 @@ h1 {
 
 .create-button { margin-left: auto; }
 .share-title-input { width: min(330px, 100%); }
+.expiry-select { min-width: 168px; }
 
 .staged-files { margin-top: 13px; }
 .staged-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted-foreground); font-size: 13px; }
@@ -374,6 +375,9 @@ h1 {
 .share-type-col { width: 13%; }
 .share-details-col { width: 20%; }
 .share-date-col { width: 14%; font-variant-numeric: tabular-nums; }
+.share-date-col time { display: block; }
+.share-expiry { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.share-expiry[data-soon="true"] { color: var(--warning); font-weight: 560; }
 .shares-table .share-actions-col { width: 91px; }
 .shares-table th:first-child { width: auto; }
 .share-name {

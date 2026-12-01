@@ -1,11 +1,13 @@
 :root {
   --destructive: #b42434;
+  --warning: #8a5300;
   --danger-surface: #fff0ef;
   --radius: 12px;
 }
 
 .dark {
   --destructive: #ff9a9d;
+  --warning: #f4c46f;
   --danger-surface: #3a2328;
 }
 

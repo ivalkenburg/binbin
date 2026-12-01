@@ -2163,3 +2163,154 @@ async fn rename_share_validates_updates_search_and_isolates_owners() {
     .await;
     assert_eq!(public["title"], "Renamed Über Share");
 }
+
+#[tokio::test]
+async fn shares_expire_immediately_and_maintenance_deletes_them() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let hour = 60 * 60 * 1000;
+
+    let never = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "Kept", "text": "hello", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert!(never["expiresAt"].is_null());
+    let rejected = fixture
+        .json(
+            "POST",
+            "/api/shares/pastes",
+            Some(&owner),
+            json!({"text": "hello", "language": "text", "expiresIn": "2y"}),
+        )
+        .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+
+    let paste = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "Soon", "text": "bye", "language": "text", "expiresIn": "1h"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let created = paste["createdAt"].as_i64().unwrap();
+    assert_eq!(paste["expiresAt"].as_i64().unwrap(), created + hour);
+
+    let files = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(
+                    json!({"title": "Files", "expiresIn": "7d", "entries": [
+                        {"path": "a.txt", "kind": "file", "part": "file-0", "size": 5}
+                    ]}),
+                    &[("file-0", b"hello")],
+                )),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let files_created = files["createdAt"].as_i64().unwrap();
+    assert_eq!(
+        files["expiresAt"].as_i64().unwrap(),
+        files_created + 7 * 24 * hour
+    );
+
+    // Editing keeps the expiry unless a new preset is chosen.
+    let route = format!("/api/shares/{}", paste["id"].as_str().unwrap());
+    let renamed = json_body(
+        fixture
+            .json("PATCH", &route, Some(&owner), json!({"title": "Renamed"}))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(renamed["expiresAt"], paste["expiresAt"]);
+    let extended = json_body(
+        fixture
+            .json("PATCH", &route, Some(&owner), json!({"expiresIn": "30d"}))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(extended["title"], "Renamed");
+    assert!(extended["expiresAt"].as_i64().unwrap() >= created + 30 * 24 * hour);
+    let cleared = json_body(
+        fixture
+            .json("PATCH", &route, Some(&owner), json!({"expiresIn": "never"}))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(cleared["expiresAt"].is_null());
+    assert_eq!(
+        fixture
+            .json("PATCH", &route, Some(&owner), json!({}))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Expire both shares without running maintenance.
+    sqlx::query("UPDATE shares SET expires_at = ? WHERE id IN (?, ?)")
+        .bind(db::now() - 1)
+        .bind(paste["id"].as_str())
+        .bind(files["id"].as_str())
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    for path in [
+        public_path(&paste),
+        public_path(&files),
+        format!("{}/archive.zip", public_path(&files)),
+    ] {
+        assert_eq!(
+            fixture.get(&path, None).await.status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let list = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["items"][0]["id"], never["id"]);
+    assert_eq!(
+        fixture
+            .json("PATCH", &route, Some(&owner), json!({"expiresIn": "1d"}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let objects = fixture
+        .dir
+        .path()
+        .join("objects")
+        .join(files["id"].as_str().unwrap());
+    assert!(objects.exists());
+    force_cleanup(&fixture).await;
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM shares")
+        .fetch_one(&fixture.state.db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1);
+    force_cleanup(&fixture).await;
+    assert!(!objects.exists());
+}

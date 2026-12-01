@@ -1,5 +1,5 @@
 import { ApiError, OWNER_HEADER, discardUpload, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
-import { byteCount, type DraftEntry, type OwnedShare } from '@/lib/shares'
+import { byteCount, type DraftEntry, type Expiry, type OwnedShare } from '@/lib/shares'
 
 export type Transfer = { phase: 'uploading' | 'saving'; loaded: number; total: number; percent: number }
 
@@ -23,12 +23,12 @@ function isFileReceipt(value: unknown): value is OwnedShare {
     && typeof share.url === 'string' && /^https?:\/\//.test(share.url)
 }
 
-export function sendFiles(ownerId: string, key: string, title: string, entries: DraftEntry[], onTransfer: (transfer: Transfer) => void) {
+export function sendFiles(ownerId: string, key: string, title: string, expiresIn: Expiry, entries: DraftEntry[], onTransfer: (transfer: Transfer) => void) {
   const body = new FormData()
   const manifest = entries.map(({ path, blob }, index) => blob
     ? { path, kind: 'file', part: `file-${index}`, size: blob.size }
     : { path, kind: 'directory' })
-  body.append('manifest', JSON.stringify({ title, entries: manifest }))
+  body.append('manifest', JSON.stringify({ title, expiresIn, entries: manifest }))
   entries.forEach(({ blob }, index) => { if (blob) body.append(`file-${index}`, blob, 'file') })
 
   const xhr = new XMLHttpRequest()

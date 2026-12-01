@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
-  ArrowUpFromLine, Check, ChevronDown, ChevronUp, Code2, Copy, ExternalLink,
+  ArrowUpFromLine, Check, ChevronDown, ChevronUp, Clock, Code2, Copy, ExternalLink,
   File, Folder, Link2, Plus, UploadCloud, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -10,8 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  byteCount, droppedEntries, fileLabel, filesToEntries, formatSize, languages, parentPaths,
-  pasteStats, validateSelection, type DraftEntry, type Language, type Limits, type OwnedShare,
+  byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, languages, parentPaths,
+  pasteStats, validateSelection, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
 } from '@/lib/shares'
 import { ApiError, createPaste } from '@/lib/api'
 import { discardUploadStatus, newRetryKey, reconcileUpload, sendFiles, type Transfer } from '@/lib/upload'
@@ -43,6 +43,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
   const [language, setLanguage] = useState<Language>('text')
   const [fileTitle, setFileTitle] = useState('')
   const [pasteTitle, setPasteTitle] = useState('')
+  const [expiry, setExpiry] = useState<Expiry>('never')
   const [dragging, setDragging] = useState(false)
   const [reading, setReading] = useState(false)
   const [transfer, setTransfer] = useState<Transfer | null>(null)
@@ -199,6 +200,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
     setMode('files')
     setFileTitle('')
     setPasteTitle('')
+    setExpiry('never')
     draftEdited()
     setCopied(false)
     setExpanded(false)
@@ -289,7 +291,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
         }
       }
       setTransfer({ phase: 'uploading', loaded: 0, total: selectedBytes, percent: 0 })
-      const upload = sendFiles(ownerId, key, fileTitle, entries, setTransfer)
+      const upload = sendFiles(ownerId, key, fileTitle, expiry, entries, setTransfer)
       cancelUpload.current = upload.cancel
       if (action === 'retry') requestAnimationFrame(() => cancelButton.current?.focus())
       try {
@@ -346,7 +348,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
     activeOperation.current = operation
     setSavingPaste(true)
     try {
-      const share = await createPaste(ownerId, pasteTitle, paste, language, operation.signal)
+      const share = await createPaste(ownerId, pasteTitle, paste, language, expiry, operation.signal)
       if (!operation.signal.aborted) finish(share)
     } catch (error) {
       if (!operation.signal.aborted) {
@@ -523,6 +525,20 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
             setPasteTitle(event.target.value)
           }
         }} maxLength={120} disabled={draftLocked || reading} className="share-title-input" />
+        <Select value={expiry} onValueChange={(value) => {
+          draftEdited()
+          setExpiry(value as Expiry)
+        }} disabled={draftLocked || reading}>
+          <SelectTrigger aria-label="Link expires" title="Link expires" className="expiry-select">
+            <Clock aria-hidden="true" />
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {Object.entries(expiries).map(([id, label]) => (
+              <SelectItem key={id} value={id}>{id === 'never' ? 'Never expires' : `Expires in ${label}`}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Button type="submit" disabled={busy || reading || Boolean(validation) || (mode === 'files' && Boolean(interruption) && interruption?.action !== 'edit')} className="create-button">
           {busy ? <UploadCloud /> : <Link2 />} {busy ? 'Creating link…' : 'Create link'}
         </Button>

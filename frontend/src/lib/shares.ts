@@ -18,6 +18,17 @@ export const languages = {
 } as const
 
 export type Language = keyof typeof languages
+
+export const expiries = {
+  '1h': '1 hour',
+  '1d': '1 day',
+  '7d': '7 days',
+  '30d': '30 days',
+  never: 'Never',
+} as const
+
+export type Expiry = keyof typeof expiries
+
 type ShareInfo = {
   id: string
   title: string
@@ -26,6 +37,7 @@ type ShareInfo = {
   totalBytes: number
   lineCount: number
   hasFolders: boolean
+  expiresAt: number | null
 }
 export type OwnedShare = ShareInfo & { kind: 'files' | 'paste'; url: string }
 export type FileShare = ShareInfo & { kind: 'files'; entries: ShareEntry[] }
@@ -89,6 +101,17 @@ export function relativeDate(createdAt: number) {
   if (minutes < 10080) return Math.floor(minutes / 1440) + 'd ago'
   return dateFormatter.format(createdAt)
 }
+
+/** Time left before a share expires, such as "in 5d", or null once it has passed. */
+export function expiresIn(expiresAt: number, now = Date.now()) {
+  const minutes = Math.ceil((expiresAt - now) / 60_000)
+  if (minutes <= 0) return null
+  if (minutes < 60) return `in ${minutes}m`
+  if (minutes < 1440) return `in ${Math.floor(minutes / 60)}h`
+  return `in ${Math.floor(minutes / 1440)}d`
+}
+
+export const expiresSoon = (expiresAt: number, now = Date.now()) => expiresAt - now < 86_400_000
 
 export function pasteFilename(title: string) {
   const clean = title.trim().replace(/[/\\]+/g, '-').replace(/^\.+|\.+$/g, '').trim()

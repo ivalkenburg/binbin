@@ -103,8 +103,8 @@ async fn manage(pool: &SqlitePool, command: UserCommand) -> Result<()> {
         }
         UserCommand::List => {
             let users: Vec<(String, String, i64)> = sqlx::query_as(
-                "SELECT username, id, (SELECT count(*) FROM shares WHERE owner_id = users.id) FROM users ORDER BY username",
-            ).fetch_all(pool).await?;
+                "SELECT username, id, (SELECT count(*) FROM shares WHERE owner_id = users.id AND (expires_at IS NULL OR expires_at > ?)) FROM users ORDER BY username",
+            ).bind(db::now()).fetch_all(pool).await?;
             println!("USERNAME\tID\tSHARES");
             for (name, id, count) in users {
                 println!("{name}\t{id}\t{count}");
@@ -134,8 +134,8 @@ async fn manage(pool: &SqlitePool, command: UserCommand) -> Result<()> {
         UserCommand::Delete { username, yes } => {
             let name = name(&username)?;
             let (id, count): (String, i64) = sqlx::query_as(
-                "SELECT id, (SELECT count(*) FROM shares WHERE owner_id = users.id) FROM users WHERE username = ?",
-            ).bind(&name).fetch_optional(pool).await?.with_context(|| format!("User {name} does not exist"))?;
+                "SELECT id, (SELECT count(*) FROM shares WHERE owner_id = users.id AND (expires_at IS NULL OR expires_at > ?)) FROM users WHERE username = ?",
+            ).bind(db::now()).bind(&name).fetch_optional(pool).await?.with_context(|| format!("User {name} does not exist"))?;
             println!("Deleting {name} will revoke {count} active share(s) and all their sessions.");
             if !yes {
                 print!("Delete {name}? [y/N] ");

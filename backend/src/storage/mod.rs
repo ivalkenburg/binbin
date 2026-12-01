@@ -228,6 +228,19 @@ impl Storage {
                 }
             }
         }
+        // Deleting a files share queues its stored objects through a trigger.
+        let expired = sqlx::query("DELETE FROM shares WHERE expires_at <= ?")
+            .bind(now)
+            .execute(pool)
+            .await?
+            .rows_affected();
+        if expired > 0 {
+            tracing::info!(
+                event = "share.expired",
+                count = expired,
+                "Deleted expired shares"
+            );
+        }
         sqlx::query("DELETE FROM upload_requests WHERE state != 'receiving' AND key_time < ?")
             .bind(now - upload::RETRY_WINDOW_MS)
             .execute(pool)

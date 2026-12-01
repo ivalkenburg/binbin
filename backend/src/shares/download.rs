@@ -25,6 +25,7 @@ use tokio_util::{compat::FuturesAsyncWriteCompatExt, io::ReaderStream};
 use tracing::Instrument;
 
 use crate::{
+    db,
     storage::Storage,
     web::{
         AppState,
@@ -37,11 +38,15 @@ use super::{Entry, manifest};
 const ARCHIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 async fn lock_share(state: &AppState, token: &str) -> Result<(String, OwnedRwLockReadGuard<()>)> {
-    let id: String = sqlx::query_scalar("SELECT id FROM shares WHERE token = ? AND kind = 'files'")
-        .bind(token)
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(ApiError::missing)?;
+    let id: String = sqlx::query_scalar(concat!(
+        "SELECT id FROM shares WHERE token = ? AND kind = 'files' AND ",
+        live!()
+    ))
+    .bind(token)
+    .bind(db::now())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(ApiError::missing)?;
     let guard = state.storage.read_guard(&id).await;
     // The caller rechecks metadata after taking the read guard; the lookup can race revocation.
     Ok((id, guard))
@@ -150,11 +155,12 @@ pub(crate) async fn file(
     let Query(query) = query.map_err(|_| ApiError::invalid("Invalid file options."))?;
     let force_download = query.force_download();
     let (id, guard) = lock_share(&state, &token).await?;
-    let entry: Entry = sqlx::query_as(
+    let entry: Entry = sqlx::query_as(concat!(
         "SELECT share_entries.id, share_entries.path, share_entries.kind, share_entries.size, share_entries.file_key
          FROM share_entries JOIN shares ON share_entries.share_id = shares.id
-         WHERE shares.id = ? AND shares.token = ? AND share_entries.id = ? AND share_entries.kind = 'file'",
-    ).bind(&id).bind(token).bind(entry_id).fetch_optional(&state.db).await?.ok_or_else(ApiError::missing)?;
+         WHERE shares.id = ? AND shares.token = ? AND share_entries.id = ? AND share_entries.kind = 'file' AND ",
+        live!()
+    )).bind(&id).bind(token).bind(entry_id).bind(db::now()).fetch_optional(&state.db).await?.ok_or_else(ApiError::missing)?;
     let key = entry.file_key.as_deref().ok_or_else(ApiError::missing)?;
     let file = state
         .storage
@@ -235,12 +241,16 @@ pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -
             .retryable()
         })?;
     let mut tx = state.db.begin().await?;
-    let title: String = sqlx::query_scalar("SELECT title FROM shares WHERE id = ? AND token = ?")
-        .bind(&id)
-        .bind(token)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(ApiError::missing)?;
+    let title: String = sqlx::query_scalar(concat!(
+        "SELECT title FROM shares WHERE id = ? AND token = ? AND ",
+        live!()
+    ))
+    .bind(&id)
+    .bind(token)
+    .bind(db::now())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(ApiError::missing)?;
     let entries: Vec<Entry> = sqlx::query_as(
         "SELECT id, path, kind, size, file_key FROM share_entries WHERE share_id = ? ORDER BY path",
     )

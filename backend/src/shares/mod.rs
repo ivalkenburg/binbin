@@ -17,6 +17,8 @@ mod manifest;
 pub mod preview;
 pub mod upload;
 
+use std::time::Duration;
+
 use axum::{
     Json,
     extract::{
@@ -41,6 +43,8 @@ use crate::{
         json,
     },
 };
+
+const OPEN_RECORD_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,7 +146,7 @@ impl Share {
 
     /// Counts an open by anyone other than the owner. A failure only skips the count.
     async fn record_open(&self, state: &AppState, headers: &HeaderMap) {
-        let result = async {
+        let record = async {
             if auth::viewer(state, headers)
                 .await?
                 .is_some_and(|viewer| viewer.id == self.owner_id)
@@ -150,20 +154,24 @@ impl Share {
                 return Ok(());
             }
             sqlx::query(
-                "UPDATE shares SET open_count = open_count + 1, last_opened_at = ? WHERE id = ?",
+                "UPDATE shares SET open_count = open_count + 1,
+                 last_opened_at = max(coalesce(last_opened_at, ?1), ?1) WHERE id = ?2",
             )
             .bind(db::now())
             .bind(&self.id)
             .execute(&state.db)
             .await?;
             Ok::<_, ApiError>(())
-        }
-        .await;
-        if result.is_err() {
+        };
+        // A busy writer must not delay content that was already read successfully.
+        if !matches!(
+            tokio::time::timeout(OPEN_RECORD_TIMEOUT, record).await,
+            Ok(Ok(()))
+        ) {
             tracing::warn!(
                 event = "share.open_not_recorded",
                 share_id = %self.id,
-                "Could not record share open"
+                "Could not confirm share open count"
             );
         }
     }

@@ -2373,6 +2373,39 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
 }
 
 #[tokio::test]
+async fn share_reads_do_not_wait_for_a_busy_analytics_write() {
+    use tokio::time::{Duration, timeout};
+
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"text": "hello", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let path = public_path(&share);
+    let writer = fixture
+        .state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let response = timeout(Duration::from_secs(2), fixture.get(&path, None))
+        .await
+        .expect("a public read should finish while a writer holds the database lock");
+    writer.rollback().await.unwrap();
+    let body = json_body(response, StatusCode::OK).await;
+    assert_eq!(body["text"], "hello");
+}
+
+#[tokio::test]
 async fn share_pages_carry_link_preview_tags() {
     let fixture = Fixture::new().await;
     std::fs::write(

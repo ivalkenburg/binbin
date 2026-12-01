@@ -168,9 +168,34 @@ jobs:
             range="$tag"
           fi
 
-          commits="$(git log --no-merges --format='- %s (%h)' "$range")"
+          release_commits() (
+            set -o pipefail
+            git log "$@" -z --format='%h%n%s%n%b' "$range" | awk '
+              BEGIN {
+                RS = "\0"
+                FS = "\n"
+                count = split("feat fix perf revert refactor docs test build ci style chore", types, " ")
+                for (i = 1; i <= count; i++) priority[types[i]] = i
+              }
+              {
+                rank = count + 1
+                if ($2 ~ /^[a-z]+: /) {
+                  type = $2
+                  sub(/:.*/, "", type)
+                  if (type in priority) rank = priority[type]
+                }
+                if ($2 ~ /^[a-z]+!: / || $0 ~ /\nBREAKING[ -]CHANGE: /) rank = 0
+                changes[rank] = changes[rank] "- " $2 " (" $1 ")\n"
+              }
+              END {
+                for (i = 0; i <= count + 1; i++) printf "%s", changes[i]
+              }
+            '
+          )
+
+          commits="$(release_commits --no-merges)"
           if [[ -z "$commits" ]]; then
-            commits="$(git log --format='- %s (%h)' "$range")"
+            commits="$(release_commits)"
           fi
 
           {

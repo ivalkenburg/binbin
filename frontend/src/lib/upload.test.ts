@@ -1,0 +1,189 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, SESSION_RECHECK, fileHref, loadSession, responseError, zipHref } from './api'
+import { discardUploadStatus, reconcileUpload, sendFiles, type Transfer } from './upload'
+
+const validShare = {
+  id: '1234567890abcdef1234567890abcdef',
+  title: 'Bundle',
+  kind: 'files' as const,
+  createdAt: 1_700_000_000_000,
+  fileCount: 1,
+  totalBytes: 5,
+  lineCount: 0,
+  hasFolders: false,
+  url: 'https://binbin.test/s/token-123',
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+describe('api helpers', () => {
+  it('builds encoded public download links', () => {
+    expect(fileHref('tok/1', 'ent?2')).toBe('/api/public/shares/tok%2F1/files/ent%3F2')
+    expect(zipHref('tok/1')).toBe('/api/public/shares/tok%2F1/archive.zip')
+  })
+
+  it('maps HTTP statuses, paths, retryability, and session recheck events', () => {
+    const dispatched: string[] = []
+    vi.stubGlobal('window', {
+      dispatchEvent: (event: Event) => {
+        dispatched.push(event.type)
+        return true
+      },
+    })
+
+    const tooLarge = responseError(413, null)
+    expect(tooLarge).toBeInstanceOf(ApiError)
+    expect(tooLarge.message).toContain('server limit')
+    expect(tooLarge.retryable).toBe(false)
+
+    const transient = responseError(503, null)
+    expect(transient.retryable).toBe(true)
+
+    const withPath = responseError(400, { code: 'invalid_request', message: 'Bad file.', path: 'a/b.txt' })
+    expect(withPath.message).toBe('Bad file. Affected path: “a/b.txt”')
+
+    responseError(401, { code: 'sign_in_required', message: 'Sign in.' }, true)
+    responseError(409, { code: 'session_changed', message: 'Changed.' }, true)
+    responseError(401, { code: 'sign_in_required', message: 'Sign in.' }, false)
+    expect(dispatched).toEqual([SESSION_RECHECK, SESSION_RECHECK])
+  })
+
+  it('wraps malformed JSON on 200 OK in a retryable ApiError', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>oops</html>', { status: 200 })))
+    await expect(loadSession()).rejects.toMatchObject({
+      code: 'invalid_response',
+      retryable: true,
+      message: 'The server returned an unreadable response.',
+    })
+  })
+})
+
+describe('upload reconciliation and discard validation', () => {
+  function mockFetch(responses: unknown[]) {
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const payload = responses[Math.min(call++, responses.length - 1)]
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }))
+  }
+
+  it('polls while receiving and resolves once committed', async () => {
+    vi.useFakeTimers()
+    mockFetch([{ state: 'receiving' }, { state: 'committed', share: validShare }])
+    const pending = reconcileUpload('owner-1', 'key-1', new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(pending).resolves.toEqual({ state: 'committed', share: validShare })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries once on missing before stopping', async () => {
+    vi.useFakeTimers()
+    mockFetch([{ state: 'missing' }, { state: 'missing' }])
+    const pending = reconcileUpload('owner-1', 'key-1', new AbortController().signal)
+    await vi.advanceTimersByTimeAsync(200)
+    await expect(pending).resolves.toEqual({ state: 'missing' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('aborts immediately during backoff without waiting for the timer', async () => {
+    vi.useFakeTimers()
+    mockFetch([{ state: 'receiving' }])
+    const controller = new AbortController()
+    const pending = reconcileUpload('owner-1', 'key-1', controller.signal)
+    const outcome = pending.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(vi.getTimerCount()).toBe(1)
+    controller.abort(new Error('canceled'))
+    const error = await outcome
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toBe('canceled')
+    expect(vi.getTimerCount()).toBe(0)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects malformed committed receipts on reconcile and discard', async () => {
+    mockFetch([{ state: 'committed', share: { ...validShare, url: 'javascript:alert(1)' } }])
+    await expect(reconcileUpload('owner-1', 'key-1', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'upload_confirmation_unreadable', retryable: true })
+
+    mockFetch([{ state: 'unexpected' }])
+    await expect(discardUploadStatus('owner-1', 'key-1', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'upload_confirmation_unreadable', retryable: true })
+
+    mockFetch([{ state: 'revoked' }])
+    await expect(discardUploadStatus('owner-1', 'key-1', new AbortController().signal))
+      .resolves.toEqual({ state: 'revoked' })
+  })
+})
+
+describe('sendFiles', () => {
+  it('builds manifest and file parts, reports progress, and handles abort/timeout', async () => {
+    const instances: FakeXHR[] = []
+    class FakeXHR {
+      upload = new EventTarget()
+      private listeners = new EventTarget()
+      status = 0
+      response: unknown = null
+      responseType = ''
+      timeout = 0
+      headers = new Map<string, string>()
+      body: FormData | null = null
+      aborted = false
+
+      constructor() { instances.push(this) }
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject) { this.listeners.addEventListener(type, fn) }
+      dispatch(type: string) { this.listeners.dispatchEvent(new Event(type)) }
+      open() {}
+      setRequestHeader(name: string, value: string) { this.headers.set(name, value) }
+      send(body: FormData) { this.body = body }
+      abort() { this.aborted = true; this.dispatch('abort') }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXHR)
+
+    const transfers: Transfer[] = []
+    const first = sendFiles(
+      'owner-1',
+      'key-1',
+      'Bundle',
+      [{ path: 'empty-dir' }, { path: 'a.txt', blob: new Blob(['hello']) }],
+      (transfer) => transfers.push(transfer),
+    )
+    const xhr = instances[0]
+    expect(xhr.headers.get('x-binbin-owner')).toBe('owner-1')
+    expect(xhr.headers.get('Idempotency-Key')).toBe('key-1')
+    expect(JSON.parse(String(xhr.body?.get('manifest')))).toEqual({
+      title: 'Bundle',
+      entries: [
+        { path: 'empty-dir', kind: 'directory' },
+        { path: 'a.txt', kind: 'file', part: 'file-1', size: 5 },
+      ],
+    })
+    expect(xhr.body?.get('file-1')).toBeInstanceOf(Blob)
+
+    xhr.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded: 5, total: 10 }))
+    xhr.upload.dispatchEvent(Object.assign(new Event('load'), { loaded: 10 }))
+    xhr.status = 201
+    xhr.response = validShare
+    xhr.dispatch('load')
+
+    await expect(first.outcome).resolves.toEqual(validShare)
+    expect(transfers).toEqual([
+      { phase: 'uploading', loaded: 5, total: 10, percent: 50 },
+      { phase: 'saving', loaded: 10, total: 10, percent: 100 },
+    ])
+
+    const canceled = sendFiles('owner-1', 'key-2', '', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    canceled.cancel()
+    await expect(canceled.outcome).rejects.toMatchObject({ code: 'upload_canceled', retryable: true })
+
+    const timedOut = sendFiles('owner-1', 'key-3', '', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    instances[2].dispatch('timeout')
+    await expect(timedOut.outcome).rejects.toMatchObject({ code: 'upload_timeout', retryable: true })
+  })
+})

@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!frontend/
+!frontend/**
+frontend/node_modules
+frontend/dist
+frontend/e2e
+frontend/playwright-report
+frontend/test-results
+!backend/
+!backend/**
+backend/target
+backend/tests

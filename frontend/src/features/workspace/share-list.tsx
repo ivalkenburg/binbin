@@ -1,0 +1,174 @@
+import { useEffect, useState } from 'react'
+import { Archive, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Search, Trash2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { fileLabel, formatSize, relativeDate, type OwnedShare } from '@/lib/shares'
+import { listShares, type SharePage } from '@/lib/api'
+
+type ShareListProps = {
+  ownerId: string
+  version: number
+  refreshToken: number
+  onCopy: (share: OwnedShare) => Promise<boolean>
+  onDelete: (share: OwnedShare) => void
+}
+
+export function ShareList({ ownerId, version, refreshToken, onCopy, onDelete }: ShareListProps) {
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [hasShares, setHasShares] = useState(false)
+  const [settled, setSettled] = useState<{ queryKey: string; fetchKey: string; page?: SharePage; error?: string }>()
+  const [cursors, setCursors] = useState<{ version: number; items: string[] }>({ version, items: [] })
+  const [reload, setReload] = useState(0)
+  const search = query.trim()
+  const stack = cursors.version === version ? cursors.items : []
+  const cursor = stack.at(-1) ?? null
+  const queryKey = JSON.stringify([search, filter, cursor, version])
+  const fetchKey = JSON.stringify([queryKey, reload, refreshToken])
+  const result = settled?.queryKey === queryKey ? settled : undefined
+  const { page, error } = result ?? {}
+  const loading = settled?.fetchKey !== fetchKey
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const delay = window.setTimeout(async () => {
+      try {
+        const page = await listShares(ownerId, search, filter, cursor, controller.signal)
+        if (controller.signal.aborted) return
+        if (!search && filter === 'all') setHasShares(page.total > 0)
+        if (cursor && !page.items.length && page.total > 0) {
+          setCursors({ version, items: [] })
+          return
+        }
+        setSettled({ queryKey, fetchKey, page })
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setSettled((previous) => ({
+            queryKey,
+            fetchKey,
+            page: previous?.queryKey === queryKey ? previous.page : undefined,
+            error: error instanceof Error ? error.message : 'Could not load shares.',
+          }))
+        }
+      }
+    }, search && !cursor ? 150 : 0)
+    return () => { controller.abort(); window.clearTimeout(delay) }
+  }, [ownerId, search, filter, cursor, version, queryKey, fetchKey])
+
+  function navigate(items: string[]) {
+    setCursors({ version, items })
+  }
+
+  return (
+    <section className="share-section" aria-labelledby="active-shares">
+      <div className="section-heading">
+        <h2 id="active-shares" tabIndex={-1}>Active shares {page && <span>{page.total}</span>}</h2>
+        {(hasShares || Boolean(page?.total) || Boolean(query) || filter !== 'all') && (
+          <div className="share-filters">
+            <label className="search-field">
+              <Search size={16} aria-hidden="true" />
+              <Input aria-label="Search shares" type="search" placeholder="Search shares…" value={query} maxLength={120} onChange={(event) => { setQuery(event.target.value); navigate([]) }} />
+            </label>
+            <Select value={filter} onValueChange={(value) => { setFilter(value); navigate([]) }}>
+              <SelectTrigger aria-label="Filter by share type"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All types</SelectItem>
+                <SelectItem value="files">Files</SelectItem>
+                <SelectItem value="paste">Pastes</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+      </div>
+      <div className="surface shares-table" aria-busy={loading}>
+        {error ? (
+          <div className="table-empty">
+            <p role="alert">{error}</p>
+            <Button type="button" variant="outline" onClick={() => setReload((count) => count + 1)}>Try again</Button>
+          </div>
+        ) : page?.items.length ? (
+          <Table aria-label="Active shares">
+            <TableHeader>
+              <TableRow>
+                <TableHead scope="col">Name</TableHead>
+                <TableHead scope="col" className="share-type-col">Type</TableHead>
+                <TableHead scope="col" className="share-details-col">Details</TableHead>
+                <TableHead scope="col" className="share-date-col">Created</TableHead>
+                <TableHead scope="col" className="share-actions-col"><span className="sr-only">Actions</span></TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {page.items.map((share) => (
+                <ShareRow key={share.id} share={share} onCopy={onCopy} onDelete={onDelete} />
+              ))}
+            </TableBody>
+          </Table>
+        ) : (
+          <div className="table-empty">
+            <Archive size={27} aria-hidden="true" />
+            <strong>{loading ? 'Loading shares…' : search || filter !== 'all' ? 'No matching shares' : 'No active shares'}</strong>
+            <p>{!loading && (search || filter !== 'all' ? 'Try another search or filter.' : 'Create a share and it will appear here.')}</p>
+          </div>
+        )}
+      </div>
+      {(cursor || settled?.page?.next) && (
+        <nav className="share-pages" aria-label="Share pages">
+          <Button type="button" variant="outline" disabled={!cursor || loading} onClick={() => navigate(stack.slice(0, -1))}>Previous</Button>
+          <Button type="button" variant="outline" disabled={!page?.next || loading} onClick={() => page?.next && navigate([...stack, page.next])}>Next</Button>
+        </nav>
+      )}
+    </section>
+  )
+}
+
+function ShareRow({ share, onCopy, onDelete }: {
+  share: OwnedShare
+  onCopy: ShareListProps['onCopy']
+  onDelete: ShareListProps['onDelete']
+}) {
+  const paste = share.kind === 'paste'
+  const folder = !paste && share.hasFolders
+  const type = paste ? 'Paste' : folder ? 'Folder' : share.fileCount === 1 ? 'File' : 'Files'
+  const Icon = paste ? Code2 : folder ? Folder : type === 'Files' ? Files : File
+  const lines = share.lineCount
+  const details = paste
+    ? lines + (lines === 1 ? ' line' : ' lines')
+    : `${fileLabel(share.fileCount)} · ${formatSize(share.totalBytes)}`
+  const date = new Date(share.createdAt)
+  const relative = relativeDate(share.createdAt)
+  return (
+    <TableRow>
+      <TableCell>
+        <a className="share-name" href={share.url} title={share.title}>
+          <span className="type-icon" data-type={share.kind}><Icon size={16} aria-hidden="true" /></span>
+          <span className="share-name-text">
+            <span>{share.title}</span>
+            <span className="mobile-share-details">{type} · {details} · {relative}</span>
+          </span>
+        </a>
+      </TableCell>
+      <TableCell className="share-type-col"><span className="type-label">{type}</span></TableCell>
+      <TableCell className="share-details-col">{details}</TableCell>
+      <TableCell className="share-date-col"><time dateTime={date.toISOString()} title={date.toLocaleString()}>{relative}</time></TableCell>
+      <TableCell className="share-actions-col">
+        <div className="row-actions">
+          <Button variant="ghost" size="icon-sm" type="button" aria-label={`Copy link for ${share.title}`} title="Copy link" onClick={() => onCopy(share)}><Copy /></Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${share.title}`} title="Share actions"><Ellipsis /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem asChild><a href={share.url} target="_blank" rel="noreferrer"><ExternalLink /> Open share</a></DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onCopy(share)}><Copy /> Copy link</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={() => onDelete(share)}><Trash2 /> Delete share</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </TableCell>
+    </TableRow>
+  )
+}

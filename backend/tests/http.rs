@@ -1,0 +1,1902 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+    response::Response,
+};
+use binbin::{
+    auth,
+    config::Config,
+    db,
+    web::{self, AppState},
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "https://binbin.test";
+
+struct Fixture {
+    dir: TempDir,
+    state: AppState,
+    app: Router,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with_limits(4096, 12).await
+    }
+
+    async fn with_limits(max_file_bytes: u64, max_entries: usize) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            data_dir: dir.path().to_owned(),
+            static_dir: dir.path().to_owned(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+            public_url: ORIGIN.parse().unwrap(),
+            max_file_bytes,
+            max_entries,
+            max_paste_bytes: 512,
+        };
+        let state = AppState::new(config).await.unwrap();
+        let app = web::router(state.clone());
+        Self { dir, state, app }
+    }
+
+    fn cli_raw(&self, arguments: &[&str], input: Option<&str>) -> std::process::Output {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_binbin"))
+            .env("BINBIN_DATA_DIR", self.dir.path())
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if let Some(input) = input {
+            process
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+        }
+        process.wait_with_output().unwrap()
+    }
+
+    fn cli(&self, arguments: &[&str], input: Option<&str>) -> std::process::Output {
+        let output = self.cli_raw(arguments, input);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    async fn login(&self, username: &str, password: &str) -> String {
+        let response = self
+            .json(
+                "POST",
+                "/api/login",
+                None,
+                json!({ "username": username, "password": password }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.contains("HttpOnly; SameSite=Lax; Max-Age=604800; Secure"));
+        cookie.split(';').next().unwrap().to_owned()
+    }
+
+    async fn user(&self, name: &str) -> String {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let hash = auth::hash_password("test password".to_owned())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO users VALUES (?, ?, ?)")
+            .bind(id)
+            .bind(name)
+            .bind(hash)
+            .execute(&self.state.db)
+            .await
+            .unwrap();
+        self.login(name, "test password").await
+    }
+
+    async fn request(&self, request: Request<Body>) -> Response {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn json(&self, method: &str, path: &str, cookie: Option<&str>, body: Value) -> Response {
+        let request = request(method, path, cookie);
+        self.request(
+            request
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+    }
+
+    async fn get(&self, path: &str, cookie: Option<&str>) -> Response {
+        self.request(request("GET", path, cookie).body(Body::empty()).unwrap())
+            .await
+    }
+}
+
+fn request(method: &str, path: &str, cookie: Option<&str>) -> axum::http::request::Builder {
+    let builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::ORIGIN, ORIGIN);
+    if let Some(cookie) = cookie {
+        builder.header(header::COOKIE, cookie)
+    } else {
+        builder
+    }
+}
+
+async fn json_body(response: Response, status: StatusCode) -> Value {
+    let actual = response.status();
+    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    assert_eq!(actual, status, "{}", String::from_utf8_lossy(&body));
+    serde_json::from_slice(&body).unwrap()
+}
+
+fn public_path(share: &Value) -> String {
+    format!(
+        "/api/public/shares/{}",
+        share["url"].as_str().unwrap().rsplit('/').next().unwrap()
+    )
+}
+
+#[tokio::test]
+async fn accounts_owner_isolation_and_public_pastes() {
+    let fixture = Fixture::new().await;
+    fixture.cli(
+        &["user", "add", "Alice", "--password-stdin"],
+        Some("secret A\n"),
+    );
+    let alice = fixture.login("Alice", "secret A").await;
+    let bob = fixture.user("bob").await;
+    let bad_origin = Request::post("/api/logout")
+        .header(header::ORIGIN, "https://elsewhere.test")
+        .header(header::COOKIE, &alice)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        fixture.request(bad_origin).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    let response = fixture
+        .json(
+            "POST",
+            "/api/shares/pastes",
+            Some(&alice),
+            json!({"title":"Über notes", "text":"<script>\r\nHello\rWorld\n", "language":"text"}),
+        )
+        .await;
+    let share = json_body(response, StatusCode::CREATED).await;
+    assert_eq!(share["lineCount"], 3);
+    let second = fixture
+        .json(
+            "POST",
+            "/api/shares/pastes",
+            Some(&alice),
+            json!({"title":"Other notes", "text":"Second", "language":"text"}),
+        )
+        .await;
+    let second = json_body(second, StatusCode::CREATED).await;
+    let list = json_body(
+        fixture
+            .get("/api/shares?limit=1&kind=paste", Some(&alice))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(list["total"], 2);
+    let next = list["next"].as_str().unwrap();
+    let older = json_body(
+        fixture
+            .get(
+                &format!("/api/shares?limit=1&kind=paste&before={next}"),
+                Some(&alice),
+            )
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    let ids = [&list["items"][0]["id"], &older["items"][0]["id"]];
+    assert!(ids.contains(&&share["id"]) && ids.contains(&&second["id"]));
+    let found = json_body(
+        fixture.get("/api/shares?q=%C3%9CBER", Some(&alice)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(found["items"][0]["id"], share["id"]);
+    let bob_list = json_body(fixture.get("/api/shares", Some(&bob)).await, StatusCode::OK).await;
+    assert_eq!(bob_list["total"], 0);
+    let owner_route = format!("/api/shares/{}", share["id"].as_str().unwrap());
+    assert_eq!(
+        fixture
+            .json("DELETE", &owner_route, Some(&bob), Value::Null)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let public = fixture.get(&public_path(&share), None).await;
+    assert_eq!(public.headers()[header::CACHE_CONTROL], "no-store");
+    let public = json_body(public, StatusCode::OK).await;
+    assert_eq!(public["text"], "<script>\r\nHello\rWorld\n");
+    assert!(public.get("ownerId").is_none() && public.get("token").is_none());
+
+    fixture.cli(
+        &["user", "passwd", "alice", "--password-stdin"],
+        Some("new password\n"),
+    );
+    assert_eq!(
+        fixture.get("/api/session", Some(&alice)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let alice = fixture.login("alice", "new password").await;
+    let canceled = fixture.cli(&["user", "delete", "alice"], Some("n\n"));
+    assert!(String::from_utf8_lossy(&canceled.stdout).contains("2 active share(s)"));
+    assert_eq!(
+        fixture.get(&public_path(&share), None).await.status(),
+        StatusCode::OK
+    );
+    fixture.cli(&["user", "delete", "alice", "--yes"], None);
+    assert_eq!(
+        fixture.get("/api/session", Some(&alice)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture.get(&public_path(&share), None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .json("POST", "/api/logout", Some(&bob), Value::Null)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        fixture.get("/api/session", Some(&bob)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let not_found = fixture.get("/api/no-route", None).await;
+    assert_eq!(
+        json_body(not_found, StatusCode::NOT_FOUND).await["code"],
+        "route_not_found"
+    );
+}
+
+#[tokio::test]
+async fn paste_limits_and_login_throttling() {
+    let fixture = Fixture::new().await;
+    let cookie = fixture.user("owner").await;
+    let large = fixture
+        .json(
+            "POST",
+            "/api/shares/pastes",
+            Some(&cookie),
+            json!({"text":"é".repeat(257), "language":"text"}),
+        )
+        .await;
+    assert_eq!(
+        json_body(large, StatusCode::PAYLOAD_TOO_LARGE).await["code"],
+        "limit_exceeded"
+    );
+    for _ in 0..8 {
+        let attempt = fixture
+            .json(
+                "POST",
+                "/api/login",
+                None,
+                json!({"username":"missing","password":"wrong"}),
+            )
+            .await;
+        assert_eq!(attempt.status(), StatusCode::UNAUTHORIZED);
+    }
+    let limited = fixture
+        .json(
+            "POST",
+            "/api/login",
+            None,
+            json!({"username":"missing","password":"wrong"}),
+        )
+        .await;
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+fn retry_key() -> String {
+    format!("{}-{}", db::now(), uuid::Uuid::new_v4())
+}
+
+fn multipart(manifest: Value, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut body = format!(
+        "--binbin\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{manifest}\r\n"
+    )
+    .into_bytes();
+    for (name, data) in files {
+        body.extend_from_slice(format!("--binbin\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"ignored\"\r\n\r\n").as_bytes());
+        body.extend_from_slice(data);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--binbin--\r\n");
+    body
+}
+
+fn upload_request(cookie: &str, key: &str, body: Body) -> Request<Body> {
+    request("POST", "/api/shares/files", Some(cookie))
+        .header("idempotency-key", key)
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=binbin")
+        .body(body)
+        .unwrap()
+}
+
+fn draft(path: &str, size: usize) -> Value {
+    json!({ "entries": [{ "path":path, "kind":"file", "part":"file-0", "size":size }] })
+}
+
+async fn object_for(fixture: &Fixture, key: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT object_key FROM upload_requests WHERE retry_key = ? AND state = 'receiving'",
+    )
+    .bind(key)
+    .fetch_optional(&fixture.state.db)
+    .await
+    .unwrap()
+}
+
+async fn receiving(fixture: &Fixture, key: &str) -> String {
+    for _ in 0..200 {
+        if let Some(object) = object_for(fixture, key).await {
+            return object;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("upload did not enter the receiving state")
+}
+
+async fn force_cleanup(fixture: &Fixture) {
+    sqlx::query("UPDATE cleanup_jobs SET due_at = 0")
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    fixture
+        .state
+        .storage
+        .maintain(&fixture.state.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn nested_unicode_files_classic_zip_lost_response_and_revocation() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let other = fixture.user("other").await;
+    let key = retry_key();
+    let files = multipart(
+        json!({
+            "title":"Répertoire", "entries":[
+                {"path":"kit/子/é.txt", "kind":"file", "part":"file-0", "size":5},
+                {"path":"kit/empty", "kind":"directory"},
+                {"path":"kit/zero", "kind":"file", "part":"file-1", "size":0}
+            ]
+        }),
+        &[("file-0", b"hello"), ("file-1", b"")],
+    );
+    let response = fixture
+        .request(upload_request(&owner, &key, Body::from(files.clone())))
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    drop(response); // The commit succeeded but the browser never received the response.
+    let upload_route = format!("/api/uploads/{key}");
+    let status = json_body(
+        fixture.get(&upload_route, Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(status["state"], "committed");
+    let share = &status["share"];
+    assert_eq!(share["fileCount"], 2);
+    assert_eq!(share["totalBytes"], 5);
+    assert_eq!(
+        json_body(
+            fixture.get(&upload_route, Some(&other)).await,
+            StatusCode::OK
+        )
+        .await["state"],
+        "missing"
+    );
+    let repeated = fixture
+        .request(upload_request(&owner, &key, Body::from(files.clone())))
+        .await;
+    assert_eq!(json_body(repeated, StatusCode::OK).await, *share);
+
+    let public = public_path(share);
+    let meta = json_body(fixture.get(&public, None).await, StatusCode::OK).await;
+    let entries = meta["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    let entry = entries
+        .iter()
+        .find(|item| item["path"] == "kit/子/é.txt")
+        .unwrap();
+    let file_route = format!("{public}/files/{}", entry["id"].as_str().unwrap());
+    let file = fixture.get(&file_route, None).await;
+    assert_eq!(file.status(), StatusCode::OK);
+    assert_eq!(file.headers()[header::CACHE_CONTROL], "no-store");
+    assert!(
+        file.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .ends_with("filename*=UTF-8''%C3%A9.txt")
+    );
+
+    let archive_route = format!("{public}/archive.zip");
+    let zip = fixture.get(&archive_route, None).await;
+    assert_eq!(zip.status(), StatusCode::OK);
+    let zip_data = to_bytes(zip.into_body(), 64 * 1024).await.unwrap();
+    assert!(!zip_data.windows(4).any(|chunk| chunk == b"PK\x06\x06"));
+    let archive_path = fixture.dir.path().join("download.zip");
+    std::fs::write(&archive_path, zip_data).unwrap();
+    // A standard external reader verifies CRCs and the Unicode and empty directory entries.
+    let result = Command::new("unzip")
+        .arg("-t")
+        .arg(&archive_path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let names = Command::new("python3")
+        .args(["-c", "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.read('kit/子/é.txt') == b'hello'; assert z.getinfo('kit/empty/').is_dir()"])
+        .arg(&archive_path).output().unwrap();
+    assert!(
+        names.status.success(),
+        "{}",
+        String::from_utf8_lossy(&names.stderr)
+    );
+
+    let unrelated = json_body(
+        fixture
+            .request(upload_request(
+                &other,
+                &retry_key(),
+                Body::from(multipart(draft("other.txt", 1), &[("file-0", b"x")])),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let unrelated_route = format!(
+        "{}/files/{}",
+        public_path(&unrelated),
+        entry["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        fixture.get(&unrelated_route, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let id = share["id"].as_str().unwrap();
+    let object = fixture.dir.path().join("objects").join(id);
+    assert_eq!(
+        fixture
+            .json(
+                "DELETE",
+                &format!("/api/shares/{id}"),
+                Some(&owner),
+                Value::Null
+            )
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        fixture.get(&file_route, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture.get(&archive_route, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture.get(&public, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    force_cleanup(&fixture).await;
+    assert!(
+        object.exists(),
+        "an accepted download must retain its files"
+    );
+    assert_eq!(to_bytes(file.into_body(), 10).await.unwrap(), "hello");
+    force_cleanup(&fixture).await;
+    assert!(!object.exists());
+    assert_eq!(
+        json_body(
+            fixture.get(&upload_route, Some(&owner)).await,
+            StatusCode::OK
+        )
+        .await["state"],
+        "revoked"
+    );
+    assert_eq!(
+        fixture
+            .request(upload_request(&owner, &key, Body::from(files)))
+            .await
+            .status(),
+        StatusCode::GONE
+    );
+}
+
+#[tokio::test]
+async fn malformed_manifests_and_actual_limits_are_detected() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let cases = [
+        (draft("../escape", 1), "/../escape", StatusCode::BAD_REQUEST),
+        (draft("X:/escape", 1), "X:/escape", StatusCode::BAD_REQUEST),
+        (
+            draft("folder/NUL.txt", 1),
+            "folder/NUL.txt",
+            StatusCode::BAD_REQUEST,
+        ),
+        (draft("large", 4097), "large", StatusCode::PAYLOAD_TOO_LARGE),
+        (
+            json!({"entries": [
+                {"path":"parent", "kind":"file","part":"file-0","size":1},
+                {"path":"parent/child", "kind":"directory"}
+            ]}),
+            "parent",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"entries": [
+                {"path":"parent", "kind":"directory"},
+                {"path":"parent", "kind":"directory"}
+            ]}),
+            "parent",
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            draft("a/b/c/d/e/f/g/h/i/j/k/l/m", 1),
+            "a/b/c/d/e/f/g/h/i/j/k/l",
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ];
+    for (manifest, expected_path, status) in cases {
+        let response = fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(manifest, &[])),
+            ))
+            .await;
+        assert_eq!(
+            json_body(response, status).await["path"],
+            expected_path.trim_start_matches('/')
+        );
+    }
+
+    for (size, bytes, status) in [
+        (4096, vec![0; 4097], StatusCode::PAYLOAD_TOO_LARGE),
+        (2, vec![0; 3], StatusCode::BAD_REQUEST),
+        (2, vec![0; 1], StatusCode::BAD_REQUEST),
+    ] {
+        let response = fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(draft("actual", size), &[("file-0", &bytes)])),
+            ))
+            .await;
+        assert_eq!(json_body(response, status).await["path"], "actual");
+    }
+    let missing = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(multipart(draft("missing", 1), &[])),
+        ))
+        .await;
+    assert_eq!(
+        json_body(missing, StatusCode::BAD_REQUEST).await["path"],
+        "missing"
+    );
+    assert!(
+        matches!(fixture.state.storage.reserve(u64::MAX).await, Err(error) if error.kind() == std::io::ErrorKind::StorageFull)
+    );
+    force_cleanup(&fixture).await;
+    assert_eq!(
+        std::fs::read_dir(fixture.dir.path().join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        std::fs::read_dir(fixture.dir.path().join("objects"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn interruption_in_flight_retry_and_concurrent_cli_deletion() {
+    use tokio::sync::oneshot;
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let key = retry_key();
+    let (release, interrupted) = oneshot::channel::<()>();
+    let bytes = multipart(draft("first", 6), &[("file-0", b"abcdef")]);
+    let partial = bytes[..bytes.len() - 12].to_vec();
+    let body = Body::from_stream(async_stream::stream! {
+        yield Ok::<_, std::io::Error>(bytes::Bytes::from(partial));
+        let _ = interrupted.await;
+        yield Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+    });
+    let pending = tokio::spawn(
+        fixture
+            .app
+            .clone()
+            .oneshot(upload_request(&owner, &key, body)),
+    );
+    let object = receiving(&fixture, &key).await;
+    let response = fixture
+        .request(upload_request(&owner, &key, Body::from(bytes.clone())))
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    release.send(()).unwrap();
+    let response = pending.await.unwrap().unwrap();
+    let body = json_body(response, StatusCode::BAD_REQUEST).await;
+    assert_eq!(body["code"], "upload_interrupted");
+    assert_eq!(body["retryable"], true);
+    force_cleanup(&fixture).await;
+    assert!(!fixture.dir.path().join("staging").join(object).exists());
+
+    let share = json_body(
+        fixture
+            .request(upload_request(&owner, &key, Body::from(bytes.clone())))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let second_key = retry_key();
+    let (release, finish) = oneshot::channel::<()>();
+    let second = Body::from_stream(async_stream::stream! {
+        let suffix = bytes.len() - 12;
+        yield Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&bytes[..suffix]));
+        finish.await.unwrap();
+        yield Ok(bytes::Bytes::copy_from_slice(&bytes[suffix..]));
+    });
+    let pending = tokio::spawn(fixture.app.clone().oneshot(upload_request(
+        &owner,
+        &second_key,
+        second,
+    )));
+    let object = receiving(&fixture, &second_key).await;
+    fixture.cli(&["user", "delete", "owner", "--yes"], None);
+    assert_eq!(
+        fixture.get("/api/session", Some(&owner)).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture.get(&public_path(&share), None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    force_cleanup(&fixture).await;
+    release.send(()).unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    force_cleanup(&fixture).await;
+    assert!(!fixture.dir.path().join("objects").join(object).exists());
+    assert_eq!(
+        std::fs::read_dir(fixture.dir.path().join("objects"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn staging_publish_cleanup_failures_and_restart_recovery() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let root = fixture.dir.path();
+    let staging = root.join("staging");
+    let objects = root.join("objects");
+    let bytes = multipart(draft("test.txt", 4), &[("file-0", b"test")]);
+    let key = retry_key();
+    let spare = root.join("spare");
+
+    std::fs::rename(&staging, &spare).unwrap();
+    std::fs::write(&staging, b"block staging").unwrap();
+    let response = fixture
+        .request(upload_request(&owner, &key, Body::from(bytes.clone())))
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    std::fs::remove_file(&staging).unwrap();
+    std::fs::rename(&spare, &staging).unwrap();
+    force_cleanup(&fixture).await;
+
+    std::fs::rename(&objects, &spare).unwrap();
+    std::fs::write(&objects, b"block publish and cleanup").unwrap();
+    let response = fixture
+        .request(upload_request(&owner, &key, Body::from(bytes.clone())))
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    force_cleanup(&fixture).await;
+    let attempts: i64 = sqlx::query_scalar("SELECT attempts FROM cleanup_jobs")
+        .fetch_one(&fixture.state.db)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 1);
+    std::fs::remove_file(&objects).unwrap();
+    std::fs::rename(&spare, &objects).unwrap();
+    force_cleanup(&fixture).await;
+
+    let share = json_body(
+        fixture
+            .request(upload_request(&owner, &key, Body::from(bytes.clone())))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let stale_key = retry_key();
+    let staged = uuid::Uuid::new_v4().simple().to_string();
+    let orphan = uuid::Uuid::new_v4().simple().to_string();
+    let owner_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+        .fetch_one(&fixture.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO upload_requests(owner_id, retry_key, key_time, started_at, state, object_key) VALUES (?, ?, ?, ?, 'receiving', ?)")
+        .bind(owner_id).bind(&stale_key).bind(db::now()).bind(db::now()).bind(&staged).execute(&fixture.state.db).await.unwrap();
+    std::fs::create_dir(staging.join(&staged)).unwrap();
+    std::fs::create_dir(objects.join(&orphan)).unwrap();
+    let live_id = share["id"].as_str().unwrap();
+    std::fs::create_dir(staging.join(live_id)).unwrap();
+    let config = (*fixture.state.config).clone();
+    assert!(
+        binbin::storage::Storage::open(root).await.is_err(),
+        "only one server can own the volume"
+    );
+    drop(fixture.app);
+    drop(fixture.state);
+    let state = AppState::new(config).await.unwrap();
+    let app = web::router(state.clone());
+    let fixture = Fixture {
+        dir: fixture.dir,
+        state,
+        app,
+    };
+    force_cleanup(&fixture).await;
+    assert!(!staging.join(staged).exists());
+    assert!(!objects.join(orphan).exists());
+    assert!(!staging.join(live_id).exists());
+    assert!(objects.join(live_id).exists());
+    assert_eq!(
+        fixture.get(&public_path(&share), None).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        json_body(
+            fixture
+                .get(&format!("/api/uploads/{stale_key}"), Some(&owner))
+                .await,
+            StatusCode::OK
+        )
+        .await["state"],
+        "failed"
+    );
+    let expired = format!("{}-{}", db::now() - 90_000_000, uuid::Uuid::new_v4());
+    assert_eq!(
+        fixture
+            .request(upload_request(&owner, &expired, Body::from(bytes)))
+            .await
+            .status(),
+        StatusCode::GONE
+    );
+}
+
+#[tokio::test]
+async fn multipart_framing_has_a_separate_budget_and_accepts_fragmented_input() {
+    use bytes::Bytes;
+    use futures_lite::{StreamExt, stream};
+    use std::{io, time::Duration};
+
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let mut invalid =
+        b"--binbin\r\nContent-Disposition: form-data; name=\"manifest\"\r\nX-Header: ".to_vec();
+    invalid.resize(9 * 1024, b'a');
+    let body = Body::from_stream(
+        stream::once(Ok::<_, io::Error>(Bytes::from(invalid))).chain(stream::pending()),
+    );
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        fixture.request(upload_request(&owner, &retry_key(), body)),
+    )
+    .await
+    .expect("an oversized header must be rejected before the next body chunk");
+    let error = json_body(response, StatusCode::PAYLOAD_TOO_LARGE).await;
+    assert_eq!(error["code"], "limit_exceeded");
+    assert!(error["message"].as_str().unwrap().contains("part headers"));
+    assert_eq!(
+        std::fs::read_dir(fixture.dir.path().join("staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    let body = Body::from(vec![b' '; 256 * 1024]);
+    let response = fixture
+        .request(upload_request(&owner, &retry_key(), body))
+        .await;
+    assert_eq!(
+        json_body(response, StatusCode::PAYLOAD_TOO_LARGE).await["code"],
+        "limit_exceeded"
+    );
+
+    let payload = b"one\r\n--binbi\r\ntwo";
+    let bytes = multipart(
+        draft("fragmented.txt", payload.len()),
+        &[("file-0", payload)],
+    );
+    let body = Body::from_stream(stream::iter(
+        bytes
+            .into_iter()
+            .map(|byte| Ok::<_, io::Error>(Bytes::copy_from_slice(&[byte]))),
+    ));
+    let share = json_body(
+        fixture
+            .request(upload_request(&owner, &retry_key(), body))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let public = public_path(&share);
+    let meta = json_body(fixture.get(&public, None).await, StatusCode::OK).await;
+    let file = fixture
+        .get(
+            &format!(
+                "{public}/files/{}",
+                meta["entries"][0]["id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(to_bytes(file.into_body(), 128).await.unwrap(), &payload[..]);
+}
+
+#[tokio::test]
+async fn simultaneous_uploads_are_bounded_and_stalled_bodies_time_out() {
+    use bytes::Bytes;
+    use std::{future, io, time::Duration};
+    use tokio::{sync::oneshot, time};
+
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let mut running = Vec::new();
+    for _ in 0..4 {
+        let key = retry_key();
+        let (entered, polled) = oneshot::channel();
+        let body = Body::from_stream(async_stream::stream! {
+            entered.send(()).unwrap();
+            future::pending::<()>().await;
+            yield Ok::<Bytes, io::Error>(Bytes::new());
+        });
+        let task = tokio::spawn(
+            fixture
+                .app
+                .clone()
+                .oneshot(upload_request(&owner, &key, body)),
+        );
+        polled.await.unwrap();
+        running.push((key, task));
+    }
+    let bytes = multipart(draft("another", 1), &[("file-0", b"x")]);
+    let response = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(bytes.clone()),
+        ))
+        .await;
+    assert_eq!(
+        json_body(response, StatusCode::TOO_MANY_REQUESTS).await["code"],
+        "uploads_busy"
+    );
+
+    time::pause();
+    time::advance(Duration::from_secs(61)).await;
+    time::resume();
+    for (key, task) in running {
+        let response = time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            json_body(response, StatusCode::REQUEST_TIMEOUT).await["code"],
+            "upload_timeout"
+        );
+        let status = fixture
+            .get(&format!("/api/uploads/{key}"), Some(&owner))
+            .await;
+        assert_eq!(json_body(status, StatusCode::OK).await["state"], "failed");
+    }
+    let retry = fixture
+        .request(upload_request(&owner, &retry_key(), Body::from(bytes)))
+        .await;
+    assert_eq!(retry.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn disconnect_during_publication_still_returns_the_original_share_on_retry() {
+    use std::time::Duration;
+    use tokio::{sync::oneshot, time};
+
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let key = retry_key();
+    let bytes = multipart(draft("still-saved.txt", 5), &[("file-0", b"saved")]);
+    let transfer = bytes.clone();
+    let (release, finish) = oneshot::channel();
+    let body = Body::from_stream(async_stream::stream! {
+        let closing = transfer.len() - b"--binbin--\r\n".len();
+        yield Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&transfer[..closing]));
+        finish.await.unwrap();
+        yield Ok(bytes::Bytes::copy_from_slice(&transfer[closing..]));
+    });
+    let request = tokio::spawn(
+        fixture
+            .app
+            .clone()
+            .oneshot(upload_request(&owner, &key, body)),
+    );
+    let id = receiving(&fixture, &key).await;
+    let writer = fixture
+        .state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let published = fixture.dir.path().join("objects").join(&id);
+    time::timeout(Duration::from_secs(2), async {
+        while !published.exists() {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("files should be published while the database writer is held");
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    writer.commit().await.unwrap();
+
+    let status_path = format!("/api/uploads/{key}");
+    let share = time::timeout(Duration::from_secs(2), async {
+        loop {
+            let status = json_body(
+                fixture.get(&status_path, Some(&owner)).await,
+                StatusCode::OK,
+            )
+            .await;
+            if status["state"] == "committed" {
+                break status["share"].clone();
+            }
+            assert_eq!(status["state"], "receiving");
+            time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the attempt should commit after the caller disconnects");
+    assert_eq!(share["id"], id);
+    let replay = fixture
+        .request(upload_request(&owner, &key, Body::from(bytes)))
+        .await;
+    assert_eq!(json_body(replay, StatusCode::OK).await, share);
+    assert_eq!(
+        json_body(
+            fixture.get("/api/shares", Some(&owner)).await,
+            StatusCode::OK
+        )
+        .await["total"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_archive_holds_its_read_guard_until_streamed() {
+    let fixture = Fixture::with_limits(256 * 1024, 12).await;
+    let owner = fixture.user("owner").await;
+    // The payload exceeds the archive pipe's capacity, so completion waits for the reader.
+    let payload = vec![b'a'; 192 * 1024];
+    let bytes = multipart(draft("large.bin", payload.len()), &[("file-0", &payload)]);
+    let share = json_body(
+        fixture
+            .request(upload_request(&owner, &retry_key(), Body::from(bytes)))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = share["id"].as_str().unwrap();
+    let object = fixture.dir.path().join("objects").join(id);
+    let path = format!("{}/archive.zip", public_path(&share));
+    let archive = fixture.get(&path, None).await;
+    assert_eq!(archive.status(), StatusCode::OK);
+    let deleted = fixture
+        .json(
+            "DELETE",
+            &format!("/api/shares/{id}"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        fixture.get(&path, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    force_cleanup(&fixture).await;
+    assert!(object.exists());
+    let archive = to_bytes(archive.into_body(), 256 * 1024).await.unwrap();
+    assert!(
+        archive
+            .windows(payload.len())
+            .any(|window| window == payload)
+    );
+    force_cleanup(&fixture).await;
+    assert!(!object.exists());
+}
+
+#[tokio::test]
+async fn publishing_a_large_folder_manifest_retains_every_entry() {
+    let fixture = Fixture::with_limits(4096, 750).await;
+    let owner = fixture.user("owner").await;
+    let entries: Vec<_> = (0..520)
+        .map(|i| json!({"path": format!("folder-{i}"), "kind": "directory"}))
+        .collect();
+    let bytes = multipart(json!({"entries": entries}), &[]);
+    let share = json_body(
+        fixture
+            .request(upload_request(&owner, &retry_key(), Body::from(bytes)))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(share["fileCount"], 0);
+    assert_eq!(share["hasFolders"], true);
+    let meta = json_body(
+        fixture.get(&public_path(&share), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let saved = meta["entries"].as_array().unwrap();
+    assert_eq!(saved.len(), entries.len());
+    assert!(entries.iter().all(|expected| {
+        saved
+            .iter()
+            .any(|entry| entry["path"] == expected["path"] && entry["kind"] == "directory")
+    }));
+}
+
+#[tokio::test]
+async fn concurrent_startups_share_one_sqlite_migration_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let path = dir.path().to_owned();
+        tasks.spawn(async move {
+            let pool = db::open(&path).await.unwrap();
+            let versions: Vec<i64> =
+                sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert!(versions.contains(&1));
+            assert!(versions.contains(&2));
+            assert!(versions.contains(&3));
+            pool.close().await;
+        });
+    }
+    while let Some(task) = tasks.join_next().await {
+        task.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn multipart_accepts_eof_after_the_complete_closing_delimiter() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let bytes = multipart(draft("short.txt", 5), &[("file-0", b"bytes")]);
+    let no_line_ending = &bytes[..bytes.len() - 2];
+    let response = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(no_line_ending.to_owned()),
+        ))
+        .await;
+    assert_eq!(
+        json_body(response, StatusCode::CREATED).await["totalBytes"],
+        5
+    );
+    let incomplete = &no_line_ending[..no_line_ending.len() - 1];
+    let response = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(incomplete.to_owned()),
+        ))
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn portable_archive_paths_reject_case_and_normalization_collisions() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let cases = [
+        (["Kit/one", "kit/two"], "kit"),
+        (["Kit/Notes", "Kit/notes"], "Kit/notes"),
+        (["ß.txt", "ẞ.txt"], "ẞ.txt"),
+        (["é.txt", "e\u{301}.txt"], "e\u{301}.txt"),
+    ];
+    for ([first, second], affected) in cases {
+        let manifest = json!({"entries": [
+            {"path": first, "kind": "file", "part": "file-0", "size": 1},
+            {"path": second, "kind": "file", "part": "file-1", "size": 1},
+        ]});
+        let response = fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(manifest, &[])),
+            ))
+            .await;
+        let error = json_body(response, StatusCode::BAD_REQUEST).await;
+        assert_eq!(error["path"], affected);
+        assert!(error["message"].as_str().unwrap().contains("conflicts"));
+    }
+}
+
+#[tokio::test]
+async fn discarded_keys_cannot_publish_and_completed_shares_survive_discard() {
+    use tokio::sync::oneshot;
+
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let bytes = multipart(draft("file.txt", 5), &[("file-0", b"bytes")]);
+    let unused_key = retry_key();
+    let discarded = fixture
+        .json(
+            "POST",
+            &format!("/api/uploads/{unused_key}/discard"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        json_body(discarded, StatusCode::OK).await["state"],
+        "revoked"
+    );
+    let late = fixture
+        .request(upload_request(
+            &owner,
+            &unused_key,
+            Body::from(bytes.clone()),
+        ))
+        .await;
+    assert_eq!(late.status(), StatusCode::GONE);
+
+    let active_key = retry_key();
+    let (release, finish) = oneshot::channel();
+    let transfer = bytes.clone();
+    let body = Body::from_stream(async_stream::stream! {
+        let closing = transfer.len() - b"--binbin--\r\n".len();
+        yield Ok::<_, std::io::Error>(bytes::Bytes::copy_from_slice(&transfer[..closing]));
+        finish.await.unwrap();
+        yield Ok(bytes::Bytes::copy_from_slice(&transfer[closing..]));
+    });
+    let pending = tokio::spawn(fixture.app.clone().oneshot(upload_request(
+        &owner,
+        &active_key,
+        body,
+    )));
+    let id = receiving(&fixture, &active_key).await;
+    let discarded = fixture
+        .json(
+            "POST",
+            &format!("/api/uploads/{active_key}/discard"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(
+        json_body(discarded, StatusCode::OK).await["state"],
+        "revoked"
+    );
+    release.send(()).unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), StatusCode::GONE);
+    force_cleanup(&fixture).await;
+    assert!(!fixture.dir.path().join("objects").join(id).exists());
+
+    let saved_key = retry_key();
+    let saved = json_body(
+        fixture
+            .request(upload_request(&owner, &saved_key, Body::from(bytes)))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let status = fixture
+        .json(
+            "POST",
+            &format!("/api/uploads/{saved_key}/discard"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+    let status = json_body(status, StatusCode::OK).await;
+    assert_eq!(status["state"], "committed");
+    assert_eq!(status["share"], saved);
+    assert_eq!(
+        fixture.get(&public_path(&saved), None).await.status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn cli_user_commands_validate_duplicates_missing_users_and_listing() {
+    let fixture = Fixture::new().await;
+    fixture.cli(
+        &["user", "add", "Alice", "--password-stdin"],
+        Some("secret\n"),
+    );
+    let duplicate = fixture.cli_raw(
+        &["user", "add", "alice", "--password-stdin"],
+        Some("secret\n"),
+    );
+    assert!(!duplicate.status.success());
+    assert!(
+        String::from_utf8_lossy(&duplicate.stderr).contains("already exists"),
+        "{}",
+        String::from_utf8_lossy(&duplicate.stderr)
+    );
+
+    let bad_name = fixture.cli_raw(
+        &["user", "add", "bad name!", "--password-stdin"],
+        Some("secret\n"),
+    );
+    assert!(!bad_name.status.success());
+
+    let empty_pw = fixture.cli_raw(&["user", "add", "bob", "--password-stdin"], Some("\n"));
+    assert!(!empty_pw.status.success());
+
+    let missing_passwd = fixture.cli_raw(
+        &["user", "passwd", "ghost", "--password-stdin"],
+        Some("secret\n"),
+    );
+    assert!(!missing_passwd.status.success());
+    assert!(String::from_utf8_lossy(&missing_passwd.stderr).contains("does not exist"));
+
+    let missing_delete = fixture.cli_raw(&["user", "delete", "ghost", "--yes"], None);
+    assert!(!missing_delete.status.success());
+
+    let cookie = fixture.login("alice", "secret").await;
+    json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&cookie),
+                json!({"text": "hello", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let listed = fixture.cli(&["user", "list"], None);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(stdout.contains("USERNAME\tID\tSHARES"));
+    assert!(stdout.contains("alice\t") && stdout.contains("\t1\n"));
+}
+
+#[tokio::test]
+async fn api_routing_headers_owner_checks_and_query_validation() {
+    let fixture = Fixture::new().await;
+    std::fs::write(fixture.dir.path().join("index.html"), "<!doctype html>").unwrap();
+    std::fs::create_dir_all(fixture.dir.path().join("assets")).unwrap();
+    std::fs::write(
+        fixture.dir.path().join("assets").join("app-abc123.js"),
+        "console.log(1)",
+    )
+    .unwrap();
+
+    // Health, readiness, static shell, trailing slash public route, and asset caching
+    assert_eq!(
+        fixture.get("/healthz", None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        fixture.get("/readyz", None).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let root = fixture.get("/", None).await;
+    assert_eq!(root.status(), StatusCode::OK);
+    assert_eq!(root.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(root.headers()[header::REFERRER_POLICY], "same-origin");
+    assert_eq!(root.headers()[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(root.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert!(root.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+
+    let public_shell = fixture.get("/s/some-token/", None).await;
+    assert_eq!(public_shell.status(), StatusCode::OK);
+    assert_eq!(
+        public_shell.headers()[header::REFERRER_POLICY],
+        "no-referrer"
+    );
+    assert_eq!(public_shell.headers()[header::CACHE_CONTROL], "no-store");
+
+    let asset = fixture.get("/assets/app-abc123.js", None).await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    let missing_asset = fixture.get("/assets/missing.js", None).await;
+    assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
+    assert!(missing_asset.headers().get(header::CACHE_CONTROL).is_none());
+
+    // Method not allowed and missing origin
+    let wrong_method = fixture
+        .json("POST", "/api/session", None, Value::Null)
+        .await;
+    assert_eq!(
+        json_body(wrong_method, StatusCode::METHOD_NOT_ALLOWED).await["code"],
+        "method_not_allowed"
+    );
+    let no_origin = Request::post("/api/logout").body(Body::empty()).unwrap();
+    assert_eq!(
+        json_body(fixture.request(no_origin).await, StatusCode::FORBIDDEN).await["code"],
+        "origin_mismatch"
+    );
+
+    // Owner header mismatch returns 409 session_changed
+    let alice = fixture.user("alice").await;
+    let mismatch_list = Request::get("/api/shares")
+        .header(header::COOKIE, &alice)
+        .header("x-binbin-owner", "00000000000000000000000000000000")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        json_body(fixture.request(mismatch_list).await, StatusCode::CONFLICT).await["code"],
+        "session_changed"
+    );
+    let mismatch_logout = Request::post("/api/logout")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::COOKIE, &alice)
+        .header("x-binbin-owner", "00000000000000000000000000000000")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        json_body(fixture.request(mismatch_logout).await, StatusCode::CONFLICT).await["code"],
+        "session_changed"
+    );
+    // Session must remain intact after mismatched logout
+    assert_eq!(
+        fixture.get("/api/session", Some(&alice)).await.status(),
+        StatusCode::OK
+    );
+
+    // Query parameter validation and empty fast path
+    let empty = json_body(
+        fixture.get("/api/shares?kind=files", Some(&alice)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+    assert!(empty["next"].is_null());
+
+    for bad_query in [
+        "/api/shares?limit=0",
+        "/api/shares?limit=101",
+        "/api/shares?kind=unknown",
+        &format!("/api/shares?q={}", "a".repeat(121)),
+        "/api/shares?before=",
+        "/api/shares?before=not-a-cursor",
+        "/api/shares?before=123:not-a-uuid",
+    ] {
+        assert_eq!(
+            fixture.get(bad_query, Some(&alice)).await.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {bad_query}"
+        );
+    }
+
+    // Paste validation and derived fallback title trimming
+    for bad_paste in [
+        json!({"text": "   \r\n\t ", "language": "text"}),
+        json!({"text": "ok", "language": "cobol"}),
+        json!({"title": "bad\x07title", "text": "ok", "language": "text"}),
+        json!({"title": "a".repeat(121), "text": "ok", "language": "text"}),
+    ] {
+        assert_eq!(
+            fixture
+                .json("POST", "/api/shares/pastes", Some(&alice), bad_paste)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let trimmed = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&alice),
+                json!({"text": "  hello world   \nsecond line", "language": "markdown"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(trimmed["title"], "hello world");
+    assert_eq!(trimmed["lineCount"], 2);
+}
+
+#[tokio::test]
+async fn archive_edge_cases_and_concurrency_limits() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+
+    // Paste share rejects file and archive download endpoints
+    let paste = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "Note", "text": "body", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let paste_public = public_path(&paste);
+    assert_eq!(
+        fixture
+            .get(&format!("{paste_public}/archive.zip"), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        fixture
+            .get(&format!("{paste_public}/files/any"), None)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Archive filename sanitization (".zip" -> "share.zip", uppercase ".ZIP" stripped once)
+    for (title, expected_filename) in [
+        (".zip", "share.zip"),
+        ("Bundle.ZIP", "Bundle.zip"),
+        ("a/b\\c", "a-b-c.zip"),
+    ] {
+        let manifest = json!({
+            "title": title,
+            "entries": [{ "path": "f.txt", "kind": "file", "part": "file-0", "size": 2 }]
+        });
+        let share = json_body(
+            fixture
+                .request(upload_request(
+                    &owner,
+                    &retry_key(),
+                    Body::from(multipart(manifest, &[("file-0", b"ok")])),
+                ))
+                .await,
+            StatusCode::CREATED,
+        )
+        .await;
+        let zip = fixture
+            .get(&format!("{}/archive.zip", public_path(&share)), None)
+            .await;
+        assert_eq!(zip.status(), StatusCode::OK);
+        let disposition = zip.headers()[header::CONTENT_DISPOSITION].to_str().unwrap();
+        assert!(
+            disposition.contains(&format!("filename=\"{expected_filename}\"")),
+            "unexpected disposition: {disposition}"
+        );
+        let _ = to_bytes(zip.into_body(), 64 * 1024).await.unwrap();
+    }
+
+    // Archive semaphore saturation returns 429 archives_busy
+    let share = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(draft("a.txt", 1), &[("file-0", b"x")])),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let permits = fixture
+        .state
+        .storage
+        .archives
+        .clone()
+        .acquire_many_owned(8)
+        .await
+        .unwrap();
+    let busy = fixture
+        .get(&format!("{}/archive.zip", public_path(&share)), None)
+        .await;
+    let body = json_body(busy, StatusCode::TOO_MANY_REQUESTS).await;
+    assert_eq!(body["code"], "archives_busy");
+    assert_eq!(body["retryable"], true);
+    drop(permits);
+}
+
+#[tokio::test]
+async fn upload_validation_and_discard_edge_cases() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+
+    // Missing Idempotency-Key and non-multipart Content-Type
+    let missing_key = request("POST", "/api/shares/files", Some(&owner))
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=binbin")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        fixture.request(missing_key).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let wrong_ct = request("POST", "/api/shares/files", Some(&owner))
+        .header("idempotency-key", retry_key())
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(
+        fixture.request(wrong_ct).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Invalid manifest structures and part identifiers
+    for bad_manifest in [
+        json!({"entries": []}),
+        json!({"entries": [{"path": "a", "kind": "file", "part": "manifest", "size": 1}]}),
+        json!({"entries": [{"path": "a", "kind": "file", "part": "bad part!", "size": 1}]}),
+        json!({"entries": [
+            {"path": "a", "kind": "file", "part": "file-0", "size": 1},
+            {"path": "b", "kind": "file", "part": "file-0", "size": 1}
+        ]}),
+    ] {
+        let response = fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(bad_manifest, &[])),
+            ))
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // Unexpected extra part and deterministic first missing file
+    let extra = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(multipart(
+                draft("a.txt", 1),
+                &[("file-0", b"x"), ("file-1", b"y")],
+            )),
+        ))
+        .await;
+    assert_eq!(extra.status(), StatusCode::BAD_REQUEST);
+
+    let two_missing = fixture
+        .request(upload_request(
+            &owner,
+            &retry_key(),
+            Body::from(multipart(
+                json!({"entries": [
+                    {"path": "z.txt", "kind": "file", "part": "file-0", "size": 1},
+                    {"path": "a.txt", "kind": "file", "part": "file-1", "size": 1}
+                ]}),
+                &[],
+            )),
+        ))
+        .await;
+    assert_eq!(
+        json_body(two_missing, StatusCode::BAD_REQUEST).await["path"],
+        "a.txt"
+    );
+
+    // Discard invalid key -> 400; expired unused key -> expired without tombstone
+    assert_eq!(
+        fixture
+            .json(
+                "POST",
+                "/api/uploads/not-a-valid-key/discard",
+                Some(&owner),
+                Value::Null,
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let expired_key = format!("{}-{}", db::now() - 90_000_000, uuid::Uuid::new_v4());
+    let expired = json_body(
+        fixture
+            .json(
+                "POST",
+                &format!("/api/uploads/{expired_key}/discard"),
+                Some(&owner),
+                Value::Null,
+            )
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(expired["state"], "expired");
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM upload_requests WHERE retry_key = ?")
+        .bind(&expired_key)
+        .fetch_one(&fixture.state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // Zero-byte reservation and graceful worker shutdown
+    let mut zero_res = fixture.state.storage.reserve(0).await.unwrap();
+    zero_res.written(0);
+    drop(zero_res);
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(
+        fixture
+            .state
+            .storage
+            .clone()
+            .worker(fixture.state.db.clone(), stop_rx),
+    );
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), worker)
+        .await
+        .expect("worker must stop cleanly on shutdown signal")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn maintenance_reaps_stale_uploads_expired_records_and_preserves_active() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let owner_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = 'owner'")
+        .fetch_one(&fixture.state.db)
+        .await
+        .unwrap();
+    let now = db::now();
+    let stale_time = now - (32 * 60 * 1000);
+    let stale_key = retry_key();
+    let active_key = retry_key();
+    let expired_retry = format!("{}-{}", now - 90_000_000, uuid::Uuid::new_v4());
+    let stale_obj = uuid::Uuid::new_v4().simple().to_string();
+    let active_obj = uuid::Uuid::new_v4().simple().to_string();
+
+    std::fs::create_dir(fixture.dir.path().join("staging").join(&stale_obj)).unwrap();
+    std::fs::create_dir(fixture.dir.path().join("staging").join(&active_obj)).unwrap();
+
+    sqlx::query(
+        "INSERT INTO upload_requests(owner_id, retry_key, key_time, started_at, state, object_key)
+         VALUES (?, ?, ?, ?, 'receiving', ?), (?, ?, ?, ?, 'receiving', ?), (?, ?, ?, ?, 'failed', NULL)",
+    )
+    .bind(&owner_id)
+    .bind(&stale_key)
+    .bind(now)
+    .bind(stale_time)
+    .bind(&stale_obj)
+    .bind(&owner_id)
+    .bind(&active_key)
+    .bind(now)
+    .bind(stale_time)
+    .bind(&active_obj)
+    .bind(&owner_id)
+    .bind(&expired_retry)
+    .bind(now - 90_000_000)
+    .bind(now - 90_000_000)
+    .execute(&fixture.state.db)
+    .await
+    .unwrap();
+
+    sqlx::query("INSERT INTO sessions(digest, user_id, expires_at) VALUES (?, ?, ?)")
+        .bind(vec![1u8; 32])
+        .bind(&owner_id)
+        .bind(now - 1_000)
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+
+    let active_guard = fixture.state.storage.write_guard(&active_obj).await;
+    force_cleanup(&fixture).await;
+
+    // Stale unlocked upload was reaped; locked upload stayed receiving.
+    assert_eq!(
+        json_body(
+            fixture
+                .get(&format!("/api/uploads/{stale_key}"), Some(&owner))
+                .await,
+            StatusCode::OK
+        )
+        .await["state"],
+        "failed"
+    );
+    assert!(!fixture.dir.path().join("staging").join(&stale_obj).exists());
+    assert_eq!(
+        json_body(
+            fixture
+                .get(&format!("/api/uploads/{active_key}"), Some(&owner))
+                .await,
+            StatusCode::OK
+        )
+        .await["state"],
+        "receiving"
+    );
+    assert!(
+        fixture
+            .dir
+            .path()
+            .join("staging")
+            .join(&active_obj)
+            .exists()
+    );
+
+    // Expired upload_requests and expired sessions were pruned.
+    let expired_uploads: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM upload_requests WHERE retry_key = ?")
+            .bind(&expired_retry)
+            .fetch_one(&fixture.state.db)
+            .await
+            .unwrap();
+    assert_eq!(expired_uploads, 0);
+    let expired_sessions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM sessions WHERE expires_at <= ?")
+            .bind(now)
+            .fetch_one(&fixture.state.db)
+            .await
+            .unwrap();
+    assert_eq!(expired_sessions, 0);
+    drop(active_guard);
+}
+
+#[tokio::test]
+async fn upload_multipart_future_skew_and_literal_search_edge_cases() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+
+    // Future-skewed Idempotency-Key (>5 minutes ahead) is rejected as expired
+    let future_key = format!("{}-{}", db::now() + 10 * 60 * 1000, uuid::Uuid::new_v4());
+    let skewed = fixture
+        .request(upload_request(
+            &owner,
+            &future_key,
+            Body::from(multipart(draft("a.txt", 1), &[("file-0", b"x")])),
+        ))
+        .await;
+    assert_eq!(
+        json_body(skewed, StatusCode::GONE).await["code"],
+        "upload_expired"
+    );
+
+    // Quoted boundary parameter works per RFC 2046
+    let quoted_req = request("POST", "/api/shares/files", Some(&owner))
+        .header("idempotency-key", retry_key())
+        .header(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=\"binbin\"",
+        )
+        .body(Body::from(multipart(
+            draft("quoted.txt", 2),
+            &[("file-0", b"hi")],
+        )))
+        .unwrap();
+    assert_eq!(
+        fixture.request(quoted_req).await.status(),
+        StatusCode::CREATED
+    );
+
+    // Duplicate Content-Disposition, missing field name, and manifest not first
+    for bad_body in [
+        b"--binbin\r\nContent-Disposition: form-data; name=\"manifest\"\r\nContent-Disposition: form-data; name=\"manifest\"\r\n\r\n{}\r\n--binbin--\r\n".to_vec(),
+        b"--binbin\r\nContent-Type: text/plain\r\n\r\n{}\r\n--binbin--\r\n".to_vec(),
+        b"--binbin\r\nContent-Disposition: form-data; name=\"file-0\"\r\n\r\nhi\r\n--binbin--\r\n".to_vec(),
+    ] {
+        let resp = fixture
+            .request(upload_request(&owner, &retry_key(), Body::from(bad_body)))
+            .await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    // Search treats '%' and '_' literally via instr(), not as SQL LIKE wildcards
+    json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "100%_literal", "text": "a", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"title": "other", "text": "b", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let found = json_body(
+        fixture.get("/api/shares?q=%25_", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["items"][0]["title"], "100%_literal");
+}
+
+#[tokio::test]
+async fn valid_logins_do_not_self_lockout_and_failed_attempts_still_throttle() {
+    let fixture = Fixture::new().await;
+    let _ = fixture.user("alice").await;
+    for _ in 0..10 {
+        let cookie = fixture.login("alice", "test password").await;
+        assert!(!cookie.is_empty());
+    }
+    for _ in 0..8 {
+        let failed = fixture
+            .json(
+                "POST",
+                "/api/login",
+                None,
+                json!({"username": "alice", "password": "wrong"}),
+            )
+            .await;
+        assert_eq!(failed.status(), StatusCode::UNAUTHORIZED);
+    }
+    let throttled = fixture
+        .json(
+            "POST",
+            "/api/login",
+            None,
+            json!({"username": "alice", "password": "wrong"}),
+        )
+        .await;
+    assert_eq!(
+        json_body(throttled, StatusCode::TOO_MANY_REQUESTS).await["code"],
+        "sign_in_rate_limited"
+    );
+}

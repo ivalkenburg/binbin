@@ -1,0 +1,249 @@
+import { caseFold } from 'unicode-case-folding'
+
+export type DraftEntry = { path: string; blob?: Blob }
+export type ShareEntry = { id: string; path: string; kind: 'file' | 'directory'; size: number }
+
+export const languages = {
+  text: 'Plain text',
+  bash: 'Shell',
+  css: 'CSS',
+  html: 'HTML',
+  javascript: 'JavaScript',
+  json: 'JSON',
+  markdown: 'Markdown',
+  python: 'Python',
+  sql: 'SQL',
+  typescript: 'TypeScript',
+  yaml: 'YAML',
+} as const
+
+export type Language = keyof typeof languages
+type ShareInfo = {
+  id: string
+  title: string
+  createdAt: number
+  fileCount: number
+  totalBytes: number
+  lineCount: number
+  hasFolders: boolean
+}
+export type OwnedShare = ShareInfo & { kind: 'files' | 'paste'; url: string }
+export type FileShare = ShareInfo & { kind: 'files'; entries: ShareEntry[] }
+export type PasteShare = ShareInfo & { kind: 'paste'; text: string; language: Language }
+export type PublicShare = FileShare | PasteShare
+export type Limits = { maxFileBytes: number; maxEntries: number; maxPasteBytes: number }
+
+export const byteCount = (entries: DraftEntry[]) =>
+  entries.reduce((sum, entry) => sum + (entry.blob?.size ?? 0), 0)
+
+export function fileLabel(count: number) {
+  return count + (count === 1 ? ' file' : ' files')
+}
+
+const sizeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+const dateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const SIZE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const
+
+export function formatSize(bytes: number) {
+  if (bytes < 1024) return bytes + ' B'
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < SIZE_UNITS.length) {
+    value /= 1024
+    unit++
+  }
+  return sizeFormatter.format(value) + ' ' + SIZE_UNITS[unit - 1]
+}
+
+type PasteIndex = { count: number; end: number; starts: number[] }
+
+export function indexPaste(text: string, linesPerPage = Infinity): PasteIndex {
+  let end = text.length
+  if (text.endsWith('\r\n')) end -= 2
+  else if (text.endsWith('\n')) end -= 1
+
+  const starts = [0]
+  let count = text.length ? 1 : 0
+  for (let offset = 0; offset < end; offset++) {
+    const char = text.charCodeAt(offset)
+    if (char !== 13 && char !== 10) continue
+    if (char === 13 && offset + 1 < end && text.charCodeAt(offset + 1) === 10) offset++
+    if (count % linesPerPage === 0) starts.push(offset + 1)
+    count++
+  }
+  return { count, end, starts }
+}
+
+export function pastePage(text: string, index: PasteIndex, page: number) {
+  const next = index.starts[page + 1]
+  const lines = text.slice(index.starts[page], next ?? index.end).split(/\r\n|\r|\n/)
+  if (next !== undefined) lines.pop()
+  return lines
+}
+
+export function relativeDate(createdAt: number) {
+  const minutes = Math.max(0, Math.floor((Date.now() - createdAt) / 60_000))
+  if (minutes === 0) return 'Just now'
+  if (minutes < 60) return minutes + 'm ago'
+  if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'
+  if (minutes < 10080) return Math.floor(minutes / 1440) + 'd ago'
+  return dateFormatter.format(createdAt)
+}
+
+export function pasteFilename(title: string) {
+  const clean = title.trim().replace(/[/\\]+/g, '-').replace(/^\.+|\.+$/g, '').trim()
+  if (!clean) return 'paste.txt'
+  return clean.includes('.') ? clean : clean + '.txt'
+}
+
+export function downloadBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+}
+
+export function filesToEntries(files: FileList | File[], limit: number): DraftEntry[] {
+  if (files.length > limit) throw new Error(`Choose up to ${limit} files and folders per share.`)
+  return Array.from(files, (file) => ({ path: file.webkitRelativePath || file.name, blob: file }))
+}
+
+async function readEntry(entry: FileSystemEntry, entries: DraftEntry[], limit: number) {
+  if (entries.length >= limit) throw new Error(`Choose up to ${limit} files and folders per share.`)
+  const path = entry.fullPath.replace(/^\/+/, '')
+  if (entry.isFile) {
+    const file = await new Promise<File>((resolve, reject) =>
+      (entry as FileSystemFileEntry).file(resolve, reject),
+    )
+    entries.push({ path, blob: file })
+    return
+  }
+  if (typeof (entry as FileSystemDirectoryEntry).createReader !== 'function') return
+  entries.push({ path })
+  const reader = (entry as FileSystemDirectoryEntry).createReader()
+  while (true) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) =>
+      reader.readEntries(resolve, reject),
+    )
+    if (!batch.length) return
+    for (const child of batch) await readEntry(child, entries, limit)
+  }
+}
+
+export async function droppedEntries(transfer: DataTransfer, limit: number): Promise<DraftEntry[]> {
+  const roots = Array.from(transfer.items)
+    .filter((item) => item.kind === 'file')
+    .map((item) => item.webkitGetAsEntry?.())
+  if (!roots.length || roots.some((root) => !root)) return filesToEntries(transfer.files, limit)
+  const entries: DraftEntry[] = []
+  for (const root of roots) {
+    if (root) await readEntry(root, entries, limit)
+  }
+  return entries
+}
+
+export function parentPaths(path: string) {
+  const parents: string[] = []
+  for (let split = path.lastIndexOf('/'); split > 0; split = path.lastIndexOf('/', split - 1)) {
+    parents.push(path.slice(0, split))
+  }
+  return parents
+}
+
+export function utf8Bytes(text: string) {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+        continue
+      }
+      bytes += 3
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+export function pasteStats(text: string) {
+  let end = text.length
+  if (text.endsWith('\r\n')) end -= 2
+  else if (text.endsWith('\n')) end -= 1
+
+  let bytes = 0
+  let lines = text.length ? 1 : 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+      if (i < end && (code === 10 || code === 13)) {
+        if (code === 13 && i + 1 < end && text.charCodeAt(i + 1) === 10) {
+          bytes += 1
+          i++
+        }
+        lines++
+      }
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+        continue
+      }
+      bytes += 3
+    } else {
+      bytes += 3
+    }
+  }
+  return { bytes, lines }
+}
+
+export function validateSelection(entries: DraftEntry[], limits: Limits): string {
+  const paths = new Map<string, string>()
+  const declared = new Map<string, boolean>()
+  const folders = new Set<string>()
+  let total = 0
+  for (const { path, blob } of entries) {
+    const segments = path.split('/')
+    const invalid = utf8Bytes(path) > 1024 || segments.length > 64 || segments.some((segment) => {
+      const stem = segment.split('.')[0].replace(/ +$/, '').replace(/[a-z]/g, (char) => char.toUpperCase())
+      return !segment || utf8Bytes(segment) > 255 || /[. ]$/.test(segment) ||
+        /[\\:<>"|?*\p{Cc}]/u.test(segment) ||
+        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])$/.test(stem)
+    })
+    if (invalid) return `Rename “${path}”. The path contains an unsupported name or is too long.`
+    const isFile = Boolean(blob)
+    if (declared.has(path)) return `“${path}” is already in use. Remove one of the duplicate items.`
+    const parents = parentPaths(path)
+    const blockingFile = parents.find((parent) => declared.get(parent) === true)
+    if (blockingFile) return `A file is blocking “${blockingFile}”. Rename or remove one of them.`
+    if (isFile && folders.has(path)) return `A file is blocking “${path}”. Rename or remove one of them.`
+    declared.set(path, isFile)
+    if (!isFile) folders.add(path)
+    for (const parent of parents) folders.add(parent)
+    total += blob?.size ?? 0
+    if (total > limits.maxFileBytes) return `“${path}” takes this share over the ${formatSize(limits.maxFileBytes)} limit.`
+    for (const candidate of [path, ...parents]) {
+      const key = caseFold(candidate.normalize('NFD')).normalize('NFD')
+      const previous = paths.get(key)
+      if (previous !== undefined && previous !== candidate) {
+        return `“${candidate}” conflicts with “${previous}” when extracting a ZIP. Rename one of them.`
+      }
+      paths.set(key, candidate)
+    }
+    if (paths.size > limits.maxEntries) return `“${path}” takes this share over the limit of ${limits.maxEntries.toLocaleString()} files and folders.`
+  }
+  return ''
+}

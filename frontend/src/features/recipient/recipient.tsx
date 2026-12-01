@@ -1,0 +1,184 @@
+import { useMemo, useState, type CSSProperties } from 'react'
+import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, Folder, FolderOpen, Link2Off, LoaderCircle } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { fileLabel, formatSize, indexPaste, languages, pasteFilename, pastePage, downloadBlob, type ShareEntry, type FileShare, type PasteShare, type PublicShare } from '@/lib/shares'
+import { fileHref, zipHref } from '@/lib/api'
+
+type FileNode = { path: string; name: string; file: ShareEntry }
+type FolderNode = { path: string; name: string; children: Map<string, FileNode | FolderNode> }
+type TreeNode = FileNode | FolderNode
+const filenameOrder = new Intl.Collator(undefined, { numeric: true })
+
+function buildTree(entries: ShareEntry[]) {
+  const root: FolderNode = { path: '', name: '', children: new Map() }
+  for (const entry of entries) {
+    const parts = entry.path.split('/')
+    let parent = root
+    let path = ''
+    for (const [index, name] of parts.entries()) {
+      path = path ? path + '/' + name : name
+      const existing = parent.children.get(name)
+      const file = index === parts.length - 1 && entry.kind === 'file' ? entry : undefined
+      if (file) {
+        parent.children.set(name, { path, name, file })
+      } else {
+        const folder = existing && 'children' in existing
+          ? existing : { path, name, children: new Map<string, TreeNode>() }
+        parent.children.set(name, folder)
+        parent = folder
+      }
+    }
+  }
+  return root
+}
+
+function FileTree({ folder, depth, open, onToggle, token }: {
+  folder: FolderNode
+  token: string
+  depth: number
+  open: Set<string>
+  onToggle: (path: string) => void
+}) {
+  const sorted = useMemo(() => Array.from(folder.children.values()).sort((a, b) => {
+    const aFile = 'file' in a
+    const bFile = 'file' in b
+    return Number(aFile) - Number(bFile) || filenameOrder.compare(a.name, b.name)
+  }), [folder.children])
+  return (
+    <ul className="file-tree">
+      {sorted.map((node) => {
+        const spacing = { '--tree-depth': Math.min(depth, 9) } as CSSProperties
+        if ('children' in node) {
+          const expanded = open.has(node.path)
+          const Icon = expanded ? FolderOpen : Folder
+          return (
+            <li key={node.path}>
+              <button type="button" className="tree-row folder-row" style={spacing} aria-expanded={expanded} onClick={() => onToggle(node.path)}>
+                <ChevronRight className="tree-chevron" size={15} aria-hidden="true" />
+                <Icon className="folder-icon" size={17} aria-hidden="true" />
+                <span title={node.path}>{node.name}</span>
+              </button>
+              {expanded && (node.children.size > 0
+                ? <FileTree folder={node} depth={depth + 1} open={open} onToggle={onToggle} token={token} />
+                : <div className="tree-row tree-empty" style={spacing}>Empty folder</div>)}
+            </li>
+          )
+        }
+        return (
+          <li key={node.path} className="tree-row file-row" style={spacing}>
+            <span className="tree-file-name">
+              <File size={16} aria-hidden="true" />
+              <span title={node.path}>{node.name}</span>
+            </span>
+            <span className="tree-size">{formatSize(node.file.size)}</span>
+            <Button size="icon-sm" variant="ghost" asChild>
+              <a href={fileHref(token, node.file.id)} download aria-label={`Download ${node.path}`} title={`Download ${node.name}`}><ArrowDownToLine /></a>
+            </Button>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+export function Recipient({ share, loading, copy, token }: {
+  share: PublicShare | undefined
+  token: string
+  loading: boolean
+  copy: (text: string, success: string) => Promise<boolean>
+}) {
+  if (!share) {
+    const Icon = loading ? LoaderCircle : Link2Off
+    return (
+      <main id="main-content" className="page-frame recipient-content recipient-empty">
+        <span className="recipient-type"><Icon size={28} className={loading ? 'working' : undefined} /></span>
+        <h1>{loading ? 'Opening share…' : 'Share unavailable'}</h1>
+        {!loading && <p>Check the link or ask the sender for a new one.</p>}
+        {!loading && <Button asChild variant="outline"><a href="/">Go to workspace</a></Button>}
+      </main>
+    )
+  }
+  return share.kind === 'files'
+    ? <SharedFiles key={share.id} share={share} token={token} />
+    : <SharedPaste key={share.id} share={share} copy={copy} />
+}
+
+function SharedFiles({ share, token }: { share: FileShare; token: string }) {
+  const root = useMemo(() => buildTree(share.entries), [share.entries])
+  const initiallyOpen = () => new Set(Array.from(root.children.values()).flatMap((node) =>
+    'children' in node ? [node.path] : [],
+  ))
+  const [open, setOpen] = useState(initiallyOpen)
+  const Icon = share.hasFolders ? Folder : File
+  function toggle(path: string) {
+    setOpen((previous) => {
+      const next = new Set(previous)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+  }
+  return (
+    <main id="main-content" className="page-frame recipient-content">
+      <div className="recipient-heading">
+        <span className="recipient-type"><Icon size={25} /></span>
+        <div>
+          <h1>{share.title}</h1>
+          <p>{fileLabel(share.fileCount)} <span className="middot">·</span> {formatSize(share.totalBytes)}</p>
+        </div>
+        <Button className="recipient-primary" asChild>
+          <a href={zipHref(token)} download><Download /> Download ZIP</a>
+        </Button>
+      </div>
+      <section className="surface recipient-panel" aria-label="Shared files">
+        <div className="recipient-panel-bar"><h2>Files</h2></div>
+        <FileTree folder={root} depth={0} open={open} onToggle={toggle} token={token} />
+      </section>
+      {share.hasFolders && <p className="download-note">The ZIP keeps the original folder structure.</p>}
+    </main>
+  )
+}
+
+const LINES_PER_PAGE = 1000
+
+function SharedPaste({ share, copy }: { share: PasteShare; copy: (text: string, success: string) => Promise<boolean> }) {
+  const [page, setPage] = useState(0)
+  const count = share.lineCount
+  const start = page * LINES_PER_PAGE
+  const index = useMemo(() => indexPaste(share.text, LINES_PER_PAGE), [share.text])
+  const lines = useMemo(() => pastePage(share.text, index, page), [share.text, index, page])
+  const end = start + lines.length
+  const languageLabel = languages[share.language] ?? share.language
+  return (
+    <main id="main-content" className="page-frame recipient-content">
+      <div className="recipient-heading">
+        <span className="recipient-type paste-type"><Code2 size={26} /></span>
+        <div>
+          <h1>{share.title}</h1>
+          <p>{languageLabel} <span className="middot">·</span> {count} {count === 1 ? 'line' : 'lines'}</p>
+        </div>
+        <Button className="recipient-primary" onClick={() => copy(share.text, 'Text copied')}><Copy /> Copy text</Button>
+      </div>
+      <section className="surface recipient-panel" aria-label="Shared text">
+        <div className="recipient-panel-bar">
+          <h2>{languageLabel}</h2>
+          <Button size="sm" variant="ghost" onClick={() => downloadBlob(new Blob([share.text], { type: 'text/plain;charset=utf-8' }), pasteFilename(share.title))}>
+            <Download /> Download
+          </Button>
+        </div>
+        <pre key={page} className="code-view" tabIndex={0} aria-label="Paste contents"><code>
+          {lines.map((line, index) => (
+            <span className="code-line" key={start + index}><span aria-hidden="true" className="line-number">{start + index + 1}</span><span>{line}</span>{index < lines.length - 1 ? '\n' : ''}</span>
+          ))}
+        </code></pre>
+        {count > LINES_PER_PAGE && (
+          <nav className="paste-pages" aria-label="Paste pages">
+            <span aria-live="polite">Lines {start + 1}–{end} of {count}</span>
+            <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</Button>
+            <Button size="sm" variant="outline" disabled={end >= count} onClick={() => setPage(page + 1)}>Next</Button>
+          </nav>
+        )}
+      </section>
+    </main>
+  )
+}

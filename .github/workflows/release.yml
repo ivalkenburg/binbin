@@ -1,0 +1,202 @@
+name: Binbin release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate release tag
+        run: |
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain
+      - name: Rust checks
+        working-directory: backend
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend checks
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+          npx playwright install --with-deps chromium
+          npx playwright test
+
+  images:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker buildx build --platform "linux/$ARCH" --load --provenance=false \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "binbin:$ARCH" .
+          ./scripts/smoke.sh "binbin:$ARCH" "$ARCH"
+      - name: Save tested image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: docker image save "binbin:$ARCH" -o "binbin-$ARCH.tar"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binbin-${{ matrix.arch }}
+          path: binbin-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: images
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          fetch-tags: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: binbin-*
+          merge-multiple: true
+      - name: Publish versioned images
+        env:
+          IMAGE_NAMESPACE: ${{ vars.BINBIN_IMAGE_NAMESPACE || github.repository }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          namespace="${IMAGE_NAMESPACE,,}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          [[ "$namespace" =~ ^[a-z0-9._-]+/[a-z0-9._/-]+$ ]]
+          image="ghcr.io/$namespace"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker image load -i "binbin-$arch.tar"
+            docker tag "binbin:$arch" "$image:$tag-$arch"
+            docker push "$image:$tag-$arch"
+          done
+          tags=(--tag "$image:$tag")
+          latest_tag="$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [[ "$tag" == "$latest_tag" ]]; then
+            tags+=(--tag "$image:latest")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image:$tag-amd64" "$image:$tag-arm64"
+          docker buildx imagetools inspect "$image:$tag"
+          if [[ "$tag" == "$latest_tag" ]]; then
+            docker buildx imagetools inspect "$image:latest"
+          fi
+
+  release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_NAMESPACE: ${{ vars.BINBIN_IMAGE_NAMESPACE || github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          namespace="${IMAGE_NAMESPACE,,}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          [[ "$namespace" =~ ^[a-z0-9._-]+/[a-z0-9._/-]+$ ]]
+          image="ghcr.io/$namespace:$tag"
+
+          read -r _ parents < <(git rev-list --parents -n 1 "$tag")
+          prev_tag=""
+          for parent in $parents; do
+            candidate="$(git describe --tags --abbrev=0 --match 'v*.*.*' "$parent" 2>/dev/null || true)"
+            if [[ -n "$candidate" ]]; then
+              if [[ -z "$prev_tag" ]] || git merge-base --is-ancestor "$prev_tag" "$candidate"; then
+                prev_tag="$candidate"
+              elif ! git merge-base --is-ancestor "$candidate" "$prev_tag" \
+                && [[ "$(printf '%s\n%s\n' "$prev_tag" "$candidate" | sort -V | tail -n 1)" == "$candidate" ]]; then
+                prev_tag="$candidate"
+              fi
+            fi
+          done
+          if [[ -n "$prev_tag" ]]; then
+            range="${prev_tag}..${tag}"
+          else
+            range="$tag"
+          fi
+
+          commits="$(git log --no-merges --format='- %s (%h)' "$range")"
+          if [[ -z "$commits" ]]; then
+            commits="$(git log --format='- %s (%h)' "$range")"
+          fi
+
+          {
+            printf '## Changes\n\n'
+            if [[ -n "$commits" ]]; then
+              printf '%s\n' "$commits"
+            else
+              printf -- '- No new commits since `%s`.\n' "$prev_tag"
+            fi
+            printf '\n## Container image\n\n```sh\ndocker pull %s\n```\n' "$image"
+            if [[ -n "$prev_tag" ]]; then
+              printf '\n**Full Changelog**: %s/%s/compare/%s...%s\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$prev_tag" "$tag"
+            fi
+          } > release-notes.md
+
+          latest_tag="$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          flags=()
+          if [[ "$tag" == *-* ]]; then
+            flags+=(--prerelease)
+          elif [[ "$tag" == "$latest_tag" ]]; then
+            flags+=(--latest=true)
+          else
+            flags+=(--latest=false)
+          fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md "${flags[@]}"
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file release-notes.md "${flags[@]}"
+          fi

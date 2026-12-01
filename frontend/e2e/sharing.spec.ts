@@ -1,0 +1,510 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { expect, test, type Page, type TestInfo } from '@playwright/test'
+
+async function signIn(page: Page, name = 'alice') {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await expect(page.getByRole('banner')).toHaveCount(0)
+  const username = page.getByLabel('Username')
+  await expect(username).toBeFocused()
+  const centered = await page.getByRole('form', { name: 'Sign in' }).evaluate((card) => {
+    const { x, y, width, height } = card.getBoundingClientRect()
+    return Math.abs(x + width / 2 - window.innerWidth / 2) <= 1
+      && Math.abs(y + height / 2 - window.innerHeight / 2) <= 1
+  })
+  expect(centered).toBe(true)
+  await username.fill(name)
+  await page.getByLabel('Password').fill('playwright-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('heading', { name: 'New share' })).toBeVisible()
+}
+
+async function shareLink(page: Page) {
+  const ready = page.getByRole('heading', { name: 'Your link is ready' })
+  await expect(ready).toBeFocused()
+  return page.getByRole('textbox', { name: 'Share link' }).inputValue()
+}
+
+test('sign in, create and copy a paste, isolate owners, and revoke its public link', async ({ page, browser, context }) => {
+  await signIn(page)
+  const ownerBar = await page.locator('.topbar').evaluate((bar) => getComputedStyle(bar).backgroundColor)
+  await page.getByRole('tab', { name: 'Upload files' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.getByRole('tab', { name: 'Paste text' })).toHaveAttribute('aria-selected', 'true')
+  await page.getByLabel('Text or code').fill('first line\n<script>window.pasteRan = true</script>')
+  await page.getByLabel('Share name (optional)').fill('Browser paste')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.getByRole('button', { name: 'Copy link', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(url)
+  await expect(page.getByRole('link', { name: 'Browser paste' })).toBeVisible()
+
+  const recipient = await browser.newContext()
+  try {
+    expect(await recipient.cookies()).toHaveLength(0)
+    const reader = await recipient.newPage()
+    await reader.goto(url)
+    await expect(reader.getByRole('heading', { name: 'Browser paste' })).toBeVisible()
+    await expect(reader.getByLabel('Paste contents')).toContainText('<script>window.pasteRan = true</script>')
+    expect(await reader.evaluate(() => Object.hasOwn(window, 'pasteRan'))).toBe(false)
+    expect(await reader.locator('.topbar').evaluate((bar) => getComputedStyle(bar).backgroundColor)).toBe(ownerBar)
+    await expect(reader.locator('.brand-mark')).toHaveAttribute('data-logo', 'trays')
+    await reader.getByRole('button', { name: 'Switch to dark mode' }).click()
+    await expect(reader.locator('html')).toHaveClass('dark')
+
+    const otherOwner = await recipient.newPage()
+    await signIn(otherOwner, 'bob')
+    await expect(otherOwner.getByText('No active shares')).toBeVisible()
+
+    await page.getByRole('searchbox', { name: 'Search shares' }).fill('does not exist')
+    await expect(page.getByText('No matching shares')).toBeVisible()
+    await page.getByRole('searchbox', { name: 'Search shares' }).fill('BROWSER')
+    await expect(page.getByRole('link', { name: 'Browser paste' })).toBeVisible()
+    await page.getByRole('combobox', { name: 'Filter by share type' }).click()
+    await page.getByRole('option', { name: 'Files', exact: true }).click()
+    await expect(page.getByText('No matching shares')).toBeVisible()
+    await page.getByRole('combobox', { name: 'Filter by share type' }).click()
+    await page.getByRole('option', { name: 'Pastes', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions for Browser paste' }).click()
+    await page.getByRole('menuitem', { name: 'Delete share' }).click()
+    await page.route('**/api/shares/*', async (route) => {
+      const result = await route.fetch()
+      expect(result.status()).toBe(204)
+      await route.abort()
+    }, { times: 1 })
+    const deletion = page.getByRole('alertdialog')
+    await deletion.getByRole('button', { name: 'Delete share' }).click()
+    await expect(deletion.getByRole('alert')).toBeVisible()
+    await deletion.getByRole('button', { name: 'Delete share' }).click()
+    await expect(page.getByText('Share deleted')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Browser paste' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Your link is ready' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Create link' })).toBeVisible()
+
+    await reader.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await expect(reader.getByRole('heading', { name: 'Share unavailable' })).toBeVisible()
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+    await expect(page).toHaveURL(/\/login$/)
+  } finally {
+    await recipient.close()
+  }
+})
+
+test('browses and downloads nested Unicode files through the public tree and ZIP', async ({ page, browser }, testInfo) => {
+  await signIn(page)
+  const folder = testInfo.outputPath('handoff')
+  await mkdir(join(folder, 'assets', '子'), { recursive: true })
+  await writeFile(join(folder, 'assets', '子', 'café.txt'), 'original file\n')
+  await writeFile(join(folder, 'notes.txt'), 'notes')
+  await page.getByLabel('Select a folder').setInputFiles(folder)
+  await expect(page.getByLabel('Selected items')).toContainText('handoff/assets/子/café.txt')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+  const recipient = await browser.newContext()
+  try {
+    const reader = await recipient.newPage()
+    await reader.goto(url)
+    await expect(reader.getByRole('heading', { name: 'handoff' })).toBeVisible()
+    await reader.getByRole('button', { name: 'assets' }).click()
+    await reader.getByRole('button', { name: '子' }).click()
+    const attachment = reader.waitForEvent('download')
+    await reader.getByRole('link', { name: 'Download handoff/assets/子/café.txt' }).click()
+    const file = await attachment
+    expect(file.suggestedFilename()).toBe('café.txt')
+    expect(await readFile(await file.path(), 'utf8')).toBe('original file\n')
+    const archive = reader.waitForEvent('download')
+    await reader.getByRole('link', { name: 'Download ZIP' }).click()
+    const zip = await archive
+    expect(zip.suggestedFilename()).toBe('handoff.zip')
+    execFileSync('python3', [
+      '-c',
+      "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert z.read('handoff/assets/子/café.txt') == b'original file\\n'; assert z.read('handoff/notes.txt') == b'notes'",
+      await zip.path(),
+    ])
+    await page.getByRole('button', { name: 'Actions for handoff' }).click()
+    await page.getByRole('menuitem', { name: 'Delete share' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete share' }).click()
+    await expect(page.getByText('Share deleted')).toBeVisible()
+    await reader.reload()
+    await expect(reader.getByRole('heading', { name: 'Share unavailable' })).toBeVisible()
+  } finally {
+    await recipient.close()
+  }
+})
+
+async function capture(page: Page, name: string, testInfo: TestInfo) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  if (process.env.BINBIN_CAPTURE_DIR) {
+    await page.screenshot({ path: join(process.env.BINBIN_CAPTURE_DIR, testInfo.title.split(' ')[0] + '-' + name + '.png'), fullPage: true, animations: 'disabled' })
+  }
+}
+
+for (const layout of ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-dark']) {
+  test(`${layout} tracks a real transfer, cancels and retries the same draft`, async ({ page, context, request }, testInfo) => {
+    await page.setViewportSize(layout.startsWith('mobile') ? { width: 390, height: 844 } : { width: 1440, height: 900 })
+    await signIn(page)
+    if (layout.endsWith('dark')) await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    const cdp = await context.newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false, latency: 30, downloadThroughput: -1, uploadThroughput: 400 * 1024,
+    })
+    await page.getByLabel('Select files').setInputFiles({
+      name: 'handoff-with-a-very-long-filename-for-the-current-release-build-and-verification.bin',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.alloc(3 * 1024 * 1024, 17),
+    })
+    const title = 'Transfer ' + layout
+    await page.getByLabel('Share name (optional)').fill(title)
+    const keys: string[] = []
+    page.on('request', (pending) => {
+      if (pending.method() === 'POST' && pending.url().endsWith('/api/shares/files')) {
+        keys.push(pending.headers()['idempotency-key'])
+      }
+    })
+    await page.getByRole('button', { name: 'Create link' }).click()
+    const progress = page.getByRole('progressbar', { name: 'File upload progress' })
+    await expect.poll(async () => Number(await progress.getAttribute('aria-valuenow'))).toBeGreaterThan(2)
+    expect(Number(await progress.getAttribute('aria-valuenow'))).toBeLessThan(100)
+    await expect(page.getByRole('button', { name: 'Choose files' })).toBeDisabled()
+    await expect(page.getByRole('heading', { name: /Active shares/ })).toBeVisible()
+    await expect.poll(async () => {
+      const current = await page.request.get('/api/uploads/' + keys[0])
+      return (await current.json()).state
+    }).toBe('receiving')
+    await capture(page, 'transfer', testInfo)
+    await page.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Upload canceled.')
+    await expect(page.getByRole('button', { name: 'Retry' })).toBeFocused()
+    await expect(page.getByLabel('Selected items')).toContainText('handoff-with-a-very-long-filename')
+    await capture(page, 'retry', testInfo)
+    if (layout === 'desktop-light') {
+      type DropZone = HTMLElement & { rejectRead?: () => void }
+      const dropZone = page.locator('.drop-area')
+      await dropZone.evaluate((element: DropZone) => {
+        const dataTransfer = new DataTransfer()
+        dataTransfer.items.add(new File(['fixture'], 'fixture.txt'))
+        const getEntry = DataTransferItem.prototype.webkitGetAsEntry
+        DataTransferItem.prototype.webkitGetAsEntry = () => ({
+          fullPath: '/folder',
+          isFile: false,
+          createReader: () => ({
+            readEntries: (_: unknown, reject: (error: Error) => void) => {
+              element.rejectRead = () => reject(new Error('Folder read interrupted'))
+            },
+          }),
+        }) as FileSystemDirectoryEntry
+        try {
+          element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+        } finally {
+          DataTransferItem.prototype.webkitGetAsEntry = getEntry
+        }
+      })
+      const retryButton = page.getByRole('button', { name: 'Retry' })
+      await expect(retryButton).toBeDisabled()
+      expect(keys).toHaveLength(1)
+      await dropZone.evaluate((element: DropZone) => element.rejectRead?.())
+      await expect(retryButton).toBeEnabled()
+      await retryButton.focus()
+    }
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+    })
+    await request.post('/__test/next-upload?fault=delay')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.transfer-heading strong')).toHaveText('Saving share…')
+    await expect(progress).toHaveAttribute('aria-valuenow', '100')
+    await capture(page, 'saving', testInfo)
+    const url = await shareLink(page)
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBe(keys[1])
+    await expect(page.getByRole('link', { name: new RegExp(title) })).toBeVisible()
+    await capture(page, 'ready', testInfo)
+    await page.goto(url)
+    await expect(page.getByRole('heading', { name: title })).toBeVisible()
+    await capture(page, 'recipient', testInfo)
+  })
+}
+
+test('checks a lost commit response before repeating an upload', async ({ page, request }) => {
+  await signIn(page)
+  const attempts: string[] = []
+  page.on('request', (pending) => {
+    if (pending.method() === 'POST' && pending.url().endsWith('/api/shares/files')) attempts.push(pending.url())
+  })
+  await page.getByLabel('Select files').setInputFiles({
+    name: 'lost-response.txt', mimeType: 'text/plain', buffer: Buffer.from('one commit'),
+  })
+  await request.post('/__test/next-upload?fault=lose')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await expect(page.getByRole('alert')).toContainText('Could not confirm the upload outcome')
+  await expect(page.getByLabel('Share name (optional)')).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Choose files' })).toBeDisabled()
+  await expect(page.getByRole('tab', { name: 'Paste text' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Check status' }).click()
+  await shareLink(page)
+  await expect(page.getByRole('link', { name: 'lost-response.txt' })).toHaveCount(1)
+  expect(attempts).toHaveLength(1)
+})
+
+
+test('reconciles an unreadable confirmation after the upload commits', async ({ page }) => {
+  await signIn(page)
+  let attempts = 0
+  await page.route('**/api/shares/files', async (route) => {
+    attempts++
+    const result = await route.fetch()
+    expect(result.status()).toBe(201)
+    await route.fulfill({ status: 201, contentType: 'application/json', body: '{' })
+  })
+  await page.getByLabel('Select files').setInputFiles({
+    name: 'invalid-confirmation.txt', mimeType: 'text/plain', buffer: Buffer.from('one commit'),
+  })
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await shareLink(page)
+  await expect(page.getByRole('link', { name: 'invalid-confirmation.txt' })).toHaveCount(1)
+  expect(attempts).toBe(1)
+})
+
+test('starts each page of a long paste at the top', async ({ page }) => {
+  await signIn(page, 'bob')
+  const text = Array.from({ length: 2050 }, (_, i) => `Line ${i + 1}`).join('\r\n')
+  const response = await page.request.post('/api/shares/pastes', {
+    headers: { Origin: new URL(page.url()).origin },
+    data: { title: 'Long paste', text, language: 'text' },
+  })
+  expect(response.status()).toBe(201)
+  await page.goto((await response.json()).url)
+  const contents = page.getByLabel('Paste contents')
+  await expect(contents).toContainText('Line 1000')
+  await contents.evaluate((block) => { block.scrollTop = block.scrollHeight })
+  expect(await contents.evaluate((block) => block.scrollTop)).toBeGreaterThan(0)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(contents).toContainText('Line 1001')
+  expect(await contents.evaluate((block) => block.scrollTop)).toBe(0)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByText('Lines 2001–2050 of 2050')).toBeVisible()
+  await expect(contents).toContainText('Line 2050')
+  await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
+})
+
+test('disables pagination and hides stale rows while a new query loads', async ({ page }) => {
+  await signIn(page, 'bob')
+  const origin = new URL(page.url()).origin
+  for (let i = 0; i < 41; i++) {
+    const response = await page.request.post('/api/shares/pastes', {
+      headers: { Origin: origin },
+      data: { title: `Pagination sample ${i}`, text: 'sample', language: 'text' },
+    })
+    expect(response.status()).toBe(201)
+  }
+  await page.reload()
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await expect(next).toBeEnabled()
+  let release!: () => void
+  const allowed = new Promise<void>((resolve) => { release = resolve })
+  await page.route((url) => url.pathname === '/api/shares' && url.searchParams.get('q') === 'nothing to find', async (route) => {
+    await allowed
+    await route.continue()
+  })
+  try {
+    await page.getByRole('searchbox', { name: 'Search shares' }).fill('nothing to find')
+    await expect(next).toBeDisabled()
+    await expect(page.getByRole('link', { name: /Pagination sample/ })).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(page.getByText('No matching shares')).toBeVisible()
+})
+
+
+test('keeps the original retry key when status is missing', async ({ page }) => {
+  await signIn(page, 'carol')
+  const keys: string[] = []
+  page.on('request', (pending) => {
+    if (pending.method() === 'POST' && pending.url().endsWith('/api/shares/files')) {
+      keys.push(pending.headers()['idempotency-key'])
+    }
+  })
+  await page.route('**/api/shares/files', (route) => route.abort(), { times: 1 })
+  await page.route('**/api/uploads/*', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page.getByLabel('Select files').setInputFiles({
+    name: 'did-not-upload.txt', mimeType: 'text/plain', buffer: Buffer.from('retained draft'),
+  })
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await expect(page.getByLabel('Share name (optional)')).toBeDisabled()
+  await page.getByRole('button', { name: 'Check status' }).click()
+  await expect(page.getByRole('alert')).toHaveText('No link is confirmed yet. Retry this upload.')
+  await expect(page.getByLabel('Share name (optional)')).toBeDisabled()
+  expect(keys).toHaveLength(1)
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await shareLink(page)
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+})
+
+test('switches accounts across tabs and rejects stale workspace requests', async ({ page, context }) => {
+  await signIn(page, 'carol')
+  const before = await page.request.get('/api/session')
+  const ownerId = (await before.json()).userId
+  await page.getByLabel('Select files').setInputFiles({
+    name: 'carol-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('carol only'),
+  })
+  await expect(page.getByLabel('Selected items')).toContainText('carol-draft.txt')
+
+  const other = await context.newPage()
+  await other.goto('/')
+  await expect(other.getByRole('banner')).toContainText('carol')
+  await other.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await signIn(other, 'bob')
+  await expect(page.getByRole('banner')).toContainText('bob')
+  await expect(page.getByLabel('Selected items')).toHaveCount(0)
+
+  const headers = { Origin: new URL(other.url()).origin, 'x-binbin-owner': ownerId }
+  const rejected = await page.request.post('/api/shares/pastes', {
+    headers, data: { title: 'stale draft', text: 'carol only', language: 'text' },
+  })
+  expect(rejected.status()).toBe(409)
+  expect((await rejected.json()).code).toBe('session_changed')
+  const staleLogout = await page.request.post('/api/logout', { headers })
+  expect(staleLogout.status()).toBe(409)
+  const session = await other.request.get('/api/session')
+  expect((await session.json()).username).toBe('bob')
+})
+
+test('a delayed logout keeps a newer login active in both tabs', async ({ page, context }) => {
+  await signIn(page, 'carol')
+  let confirmCommit!: () => void
+  let sendResponse!: () => void
+  const committed = new Promise<void>((resolve) => { confirmCommit = resolve })
+  const deliver = new Promise<void>((resolve) => { sendResponse = resolve })
+  await page.route('**/api/logout', async (route) => {
+    const response = await route.fetch()
+    expect(response.status()).toBe(204)
+    confirmCommit()
+    await deliver
+    await route.fulfill({ response })
+  })
+  try {
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await committed
+    const newer = await context.newPage()
+    await signIn(newer, 'bob')
+    await expect(page.getByRole('banner')).toContainText('bob')
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeDisabled()
+    sendResponse()
+    await expect(page.getByRole('button', { name: 'Sign out' })).toBeEnabled()
+    await expect(page.getByRole('banner')).toContainText('bob')
+    const session = await newer.request.get('/api/session')
+    expect(session.status()).toBe(200)
+    expect((await session.json()).username).toBe('bob')
+  } finally {
+    sendResponse()
+  }
+})
+
+
+test('opens the workspace using the current session after sign-in', async ({ page }) => {
+  const staleOwner = '00000000000000000000000000000000'
+  const staleRequests: string[] = []
+  page.on('request', (pending) => {
+    if (pending.headers()['x-binbin-owner'] === staleOwner) staleRequests.push(pending.url())
+  })
+  await page.route('**/api/login', async (route) => {
+    const response = await route.fetch()
+    const result = await response.json()
+    await route.fulfill({ response, json: { ...result, userId: staleOwner, username: 'previous owner' } })
+  }, { times: 1 })
+  await signIn(page, 'carol')
+  await expect(page.getByRole('banner')).toContainText('carol')
+  await expect(page.locator('.shares-table')).toHaveAttribute('aria-busy', 'false')
+  expect(staleRequests).toHaveLength(0)
+})
+
+
+test('offers recovery when session confirmation fails after a successful sign-in', async ({ page }) => {
+  await page.goto('/login')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await page.route('**/api/login', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: '{' })
+  }, { times: 1 })
+  await page.route('**/api/session', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page.getByLabel('Username').fill('carol')
+  await page.getByLabel('Password').fill('playwright-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Could not confirm your session. Try again.')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('banner')).toContainText('carol')
+})
+
+test('releases an uncertain draft for editing and retires its previous key', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await signIn(page, 'carol')
+  const keys: string[] = []
+  page.on('request', (pending) => {
+    if (pending.method() === 'POST' && pending.url().endsWith('/api/shares/files')) {
+      keys.push(pending.headers()['idempotency-key'])
+    }
+  })
+  await page.route('**/api/shares/files', (route) => route.abort(), { times: 1 })
+  await page.getByLabel('Select files').setInputFiles({
+    name: 'before-renaming.txt', mimeType: 'text/plain', buffer: Buffer.from('retained draft'),
+  })
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const edit = page.getByRole('button', { name: 'Edit draft' })
+  await expect(edit).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await edit.click()
+  const title = page.getByLabel('Share name (optional)')
+  await expect(title).toBeFocused()
+  await expect(page.getByLabel('Selected items')).toContainText('before-renaming.txt')
+  const status = await page.request.get('/api/uploads/' + keys[0])
+  expect((await status.json()).state).toBe('revoked')
+  await title.fill('Renamed draft')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await shareLink(page)
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).not.toBe(keys[0])
+})
+
+
+test('explains a missing session cookie after sign-in', async ({ page }) => {
+  await page.goto('/login')
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await page.route('**/api/session', (route) => route.fulfill({
+    status: 401, json: { code: 'sign_in_required', message: 'Sign in to continue.' },
+  }), { times: 1 })
+  await page.getByLabel('Username').fill('bob')
+  await page.getByLabel('Password').fill('playwright-password')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByRole('alert')).toContainText('Check that cookies are enabled')
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled()
+})
+
+test('preserves search focus after zero-result clears and keeps pagination on tab return', async ({ page }) => {
+  await signIn(page, 'bob')
+  const search = page.getByRole('searchbox', { name: 'Search shares' })
+  await search.focus()
+  await search.fill('no-such-share-xyz')
+  await expect(page.getByText('No matching shares')).toBeVisible()
+  await search.fill('')
+  await expect(search).toBeVisible()
+  await expect(search).toBeFocused()
+
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await expect(next).toBeEnabled()
+  await next.click()
+  const prev = page.getByRole('button', { name: 'Previous', exact: true })
+  await expect(prev).toBeEnabled()
+  const pageTwoFirst = await page.locator('.shares-table tbody a.share-name').first().textContent()
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(prev).toBeEnabled()
+  await expect(page.locator('.shares-table tbody a.share-name').first()).toHaveText(pageTwoFirst ?? '')
+})

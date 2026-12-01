@@ -1,0 +1,410 @@
+pub mod download;
+mod manifest;
+pub mod upload;
+
+use axum::{
+    Json,
+    extract::{
+        DefaultBodyLimit, Path, Query, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
+    http::StatusCode,
+    routing::post,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::{Sqlite, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    auth::{self, User},
+    config::Config,
+    db,
+    web::{
+        AppState,
+        error::{ApiError, Result},
+        json,
+    },
+};
+
+#[derive(Clone, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    pub id: String,
+    #[serde(skip)]
+    token: String,
+    pub title: String,
+    pub kind: String,
+    pub created_at: i64,
+    pub file_count: i64,
+    pub total_bytes: i64,
+    pub line_count: i64,
+    pub has_folders: bool,
+}
+
+impl Share {
+    fn new(title: String, kind: &str) -> Self {
+        Self {
+            id: Uuid::new_v4().simple().to_string(),
+            token: auth::token(),
+            title,
+            kind: kind.to_owned(),
+            created_at: db::now(),
+            file_count: 0,
+            total_bytes: 0,
+            line_count: 0,
+            has_folders: false,
+        }
+    }
+
+    async fn insert(&self, tx: &mut Transaction<'_, Sqlite>, owner: &User) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, file_count, total_bytes, line_count, has_folders)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ).bind(&self.id).bind(&owner.id).bind(&self.token).bind(&self.title)
+            .bind(self.title.to_lowercase()).bind(&self.kind).bind(self.created_at)
+            .bind(self.file_count).bind(self.total_bytes).bind(self.line_count).bind(self.has_folders)
+            .execute(&mut **tx).await.map_err(|error| {
+                if error.as_database_error().is_some_and(|db| db.is_foreign_key_violation()) {
+                    ApiError::unauthorized()
+                } else {
+                    error.into()
+                }
+            })?;
+        Ok(())
+    }
+
+    fn owned(self, public_origin: &str) -> OwnedShare {
+        OwnedShare {
+            url: format!("{public_origin}/s/{}", self.token),
+            share: self,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedShare {
+    #[serde(flatten)]
+    pub share: Share,
+    pub url: String,
+}
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    #[serde(default)]
+    q: String,
+    kind: Option<String>,
+    before: Option<String>,
+    #[serde(default = "page_size")]
+    limit: u32,
+}
+
+fn page_size() -> u32 {
+    40
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    items: Vec<OwnedShare>,
+    next: Option<String>,
+    total: i64,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    owner: User,
+    query: std::result::Result<Query<ListQuery>, QueryRejection>,
+) -> Result<Json<Page>> {
+    let Query(query) = query.map_err(|_| ApiError::invalid("Invalid search options."))?;
+    if query.q.chars().count() > 120
+        || !matches!(query.kind.as_deref(), None | Some("files" | "paste"))
+        || !(1..=100).contains(&query.limit)
+    {
+        return Err(ApiError::invalid("Invalid search options."));
+    }
+    let (time, id) = match query
+        .before
+        .as_deref()
+        .and_then(|cursor| cursor.split_once(':'))
+    {
+        Some((time, id)) => (
+            time.parse()
+                .map_err(|_| ApiError::invalid("Invalid page cursor."))?,
+            Uuid::try_parse(id)
+                .map_err(|_| ApiError::invalid("Invalid page cursor."))?
+                .simple()
+                .to_string(),
+        ),
+        None if query.before.is_none() => (i64::MAX, String::new()),
+        _ => return Err(ApiError::invalid("Invalid page cursor.")),
+    };
+    let kind = query.kind.as_deref();
+    let search = query.q.trim().to_lowercase();
+    let mut tx = state.db.begin().await?;
+    let total: i64 = if search.is_empty() {
+        if let Some(kind) = kind {
+            sqlx::query_scalar("SELECT count(*) FROM shares WHERE owner_id = ? AND kind = ?")
+                .bind(&owner.id)
+                .bind(kind)
+                .fetch_one(&mut *tx)
+                .await?
+        } else {
+            sqlx::query_scalar("SELECT count(*) FROM shares WHERE owner_id = ?")
+                .bind(&owner.id)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+    } else {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0",
+        )
+        .bind(&owner.id)
+        .bind(kind)
+        .bind(kind)
+        .bind(&search)
+        .fetch_one(&mut *tx)
+        .await?
+    };
+    let mut shares: Vec<Share> = if total == 0 {
+        Vec::new()
+    } else if search.is_empty() {
+        if let Some(kind) = kind {
+            sqlx::query_as(
+                "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
+                 FROM shares WHERE owner_id = ? AND kind = ?
+                 AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
+            )
+            .bind(&owner.id)
+            .bind(kind)
+            .bind(time)
+            .bind(id)
+            .bind(query.limit + 1)
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
+                 FROM shares WHERE owner_id = ?
+                 AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
+            )
+            .bind(&owner.id)
+            .bind(time)
+            .bind(id)
+            .bind(query.limit + 1)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+    } else {
+        sqlx::query_as(
+            "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders
+             FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0
+             AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?",
+        )
+        .bind(&owner.id)
+        .bind(kind)
+        .bind(kind)
+        .bind(&search)
+        .bind(time)
+        .bind(id)
+        .bind(query.limit + 1)
+        .fetch_all(&mut *tx)
+        .await?
+    };
+    tx.commit().await?;
+    let more = shares.len() > query.limit as usize;
+    shares.truncate(query.limit as usize);
+    let next = shares
+        .last()
+        .filter(|_| more)
+        .map(|share| format!("{}:{}", share.created_at, share.id));
+    Ok(Json(Page {
+        items: shares
+            .into_iter()
+            .map(|share| share.owned(&state.public_origin))
+            .collect(),
+        next,
+        total,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PasteDraft {
+    #[serde(default)]
+    title: String,
+    text: String,
+    language: String,
+}
+
+pub(crate) fn title(input: &str, fallback: &str) -> Result<String> {
+    let input = input.trim();
+    if input.chars().count() > 120 || input.chars().any(char::is_control) {
+        return Err(ApiError::invalid(
+            "Use a share name of up to 120 characters without control characters.",
+        ));
+    }
+    if !input.is_empty() {
+        return Ok(input.to_owned());
+    }
+    let fallback: String = fallback
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    let fallback = fallback.trim();
+    Ok(if fallback.is_empty() {
+        "Untitled share".to_owned()
+    } else {
+        fallback.to_owned()
+    })
+}
+
+pub fn paste_route(config: &Config) -> axum::routing::MethodRouter<AppState> {
+    // JSON can encode one byte as six ASCII bytes (e.g. "\u0000").
+    post(create_paste).layer(DefaultBodyLimit::max(config.max_paste_bytes * 6 + 4096))
+}
+
+async fn create_paste(
+    State(state): State<AppState>,
+    owner: User,
+    request: std::result::Result<Json<PasteDraft>, JsonRejection>,
+) -> Result<(StatusCode, Json<OwnedShare>)> {
+    let PasteDraft {
+        title: input,
+        text,
+        language,
+    } = json(request)?;
+    if text.len() > state.config.max_paste_bytes {
+        return Err(ApiError::limit(
+            "The paste exceeds the configured byte limit.",
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(ApiError::invalid(
+            "Enter some text or code to create a share.",
+        ));
+    }
+    if !matches!(
+        language.as_str(),
+        "text"
+            | "bash"
+            | "css"
+            | "html"
+            | "javascript"
+            | "json"
+            | "markdown"
+            | "python"
+            | "sql"
+            | "typescript"
+            | "yaml"
+    ) {
+        return Err(ApiError::invalid("Unknown paste language."));
+    }
+    let fallback: String = text
+        .trim()
+        .split(['\r', '\n'])
+        .next()
+        .unwrap_or("Paste")
+        .chars()
+        .take(60)
+        .collect();
+    let mut share = Share::new(title(&input, &fallback)?, "paste");
+    let lines = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    share.line_count = (lines.bytes().filter(|&b| b == b'\n' || b == b'\r').count()
+        - lines
+            .as_bytes()
+            .windows(2)
+            .filter(|pair| *pair == b"\r\n")
+            .count()
+        + 1) as i64;
+    let mut tx = state.db.begin().await?;
+    share.insert(&mut tx, &owner).await?;
+    sqlx::query("INSERT INTO pastes(share_id, body, language) VALUES (?, ?, ?)")
+        .bind(&share.id)
+        .bind(text)
+        .bind(language)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    owner: User,
+    Path(id): Path<String>,
+) -> Result<StatusCode> {
+    let result = sqlx::query("DELETE FROM shares WHERE id = ? AND owner_id = ?")
+        .bind(id)
+        .bind(owner.id)
+        .execute(&state.db)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(ApiError::missing());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    pub path: String,
+    pub kind: String,
+    pub size: i64,
+    #[serde(skip)]
+    pub file_key: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicShare {
+    #[serde(flatten)]
+    share: Share,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entries: Option<Vec<Entry>>,
+}
+
+pub async fn public(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<PublicShare>> {
+    let mut tx = state.db.begin().await?;
+    let share: Share = sqlx::query_as(
+        "SELECT id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders FROM shares WHERE token = ?",
+    )
+    .bind(token)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(ApiError::missing)?;
+    let (text, language, entries) = if share.kind == "paste" {
+        let (body, language) =
+            sqlx::query_as("SELECT body, language FROM pastes WHERE share_id = ?")
+                .bind(&share.id)
+                .fetch_one(&mut *tx)
+                .await?;
+        (Some(body), Some(language), None)
+    } else {
+        let entries = sqlx::query_as(
+            "SELECT id, path, kind, size, file_key FROM share_entries WHERE share_id = ? ORDER BY path",
+        )
+        .bind(&share.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        (None, None, Some(entries))
+    };
+    tx.commit().await?;
+    Ok(Json(PublicShare {
+        share,
+        text,
+        language,
+        entries,
+    }))
+}

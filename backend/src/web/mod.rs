@@ -118,6 +118,7 @@ pub fn router(state: AppState) -> Router {
             Router::new()
                 .route("/s/{token}", get(shares::preview::page))
                 .route("/s/{token}/", get(shares::preview::page))
+                .route("/s/{token}/raw", get(shares::raw))
                 .layer(no_store()),
         )
         .nest_service(

@@ -23,7 +23,8 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
     routing::{MethodRouter, patch, post},
 };
 use serde::{Deserialize, Serialize};
@@ -613,4 +614,50 @@ pub async fn public(
         language,
         entries,
     }))
+}
+
+/// Serves a paste's text as plain text, for terminals and direct links.
+pub async fn raw(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let share: Share = sqlx::query_as(concat!(
+        "SELECT ",
+        share_columns!(),
+        " FROM shares WHERE token = ? AND kind = 'paste' AND ",
+        live!()
+    ))
+    .bind(token)
+    .bind(db::now())
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(ApiError::missing)?;
+    let body: String = sqlx::query_scalar("SELECT body FROM pastes WHERE share_id = ?")
+        .bind(&share.id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+    share.record_open(&state, &headers).await;
+    tracing::info!(
+        event = "share.viewed",
+        share_id = %share.id,
+        kind = "paste",
+        raw = true,
+        "Viewed raw paste"
+    );
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("sandbox; default-src 'none'"),
+            ),
+        ],
+        body,
+    )
+        .into_response())
 }

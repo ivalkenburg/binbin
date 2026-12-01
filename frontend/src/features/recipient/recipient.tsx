@@ -1,8 +1,8 @@
 import { useMemo, useState, type CSSProperties } from 'react'
-import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, Folder, FolderOpen, Link2Off, LoaderCircle } from 'lucide-react'
+import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, FileText, Folder, FolderOpen, Link2Off, LoaderCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { fileLabel, formatSize, indexPaste, languages, pasteFilename, pastePage, downloadBlob, type ShareEntry, type FileShare, type PasteShare, type PublicShare } from '@/lib/shares'
-import { fileHref, zipHref } from '@/lib/api'
+import { fileHref, rawHref, zipHref } from '@/lib/api'
 
 type FileNode = { path: string; name: string; file: ShareEntry }
 type FolderNode = { path: string; name: string; children: Map<string, FileNode | FolderNode> }
@@ -100,7 +100,7 @@ export function Recipient({ share, loading, copy, token }: {
   }
   return share.kind === 'files'
     ? <SharedFiles key={share.id} share={share} token={token} />
-    : <SharedPaste key={share.id} share={share} copy={copy} />
+    : <SharedPaste key={share.id} share={share} copy={copy} token={token} />
 }
 
 function SharedFiles({ share, token }: { share: FileShare; token: string }) {
@@ -141,7 +141,7 @@ function SharedFiles({ share, token }: { share: FileShare; token: string }) {
 
 const LINES_PER_PAGE = 1000
 
-function SharedPaste({ share, copy }: { share: PasteShare; copy: (text: string, success: string) => Promise<boolean> }) {
+function SharedPaste({ share, copy, token }: { share: PasteShare; copy: (text: string, success: string) => Promise<boolean>; token: string }) {
   const [page, setPage] = useState(0)
   const count = share.lineCount
   const start = page * LINES_PER_PAGE
@@ -162,9 +162,14 @@ function SharedPaste({ share, copy }: { share: PasteShare; copy: (text: string, 
       <section className="surface recipient-panel" aria-label="Shared text">
         <div className="recipient-panel-bar">
           <h2>{languageLabel}</h2>
-          <Button size="sm" variant="ghost" onClick={() => downloadBlob(new Blob([share.text], { type: 'text/plain;charset=utf-8' }), pasteFilename(share.title))}>
-            <Download /> Download
-          </Button>
+          <div className="recipient-panel-actions">
+            <Button size="sm" variant="ghost" asChild>
+              <a href={rawHref(token)} target="_blank" rel="noreferrer" title="Open as plain text"><FileText /> Raw</a>
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => downloadBlob(new Blob([share.text], { type: 'text/plain;charset=utf-8' }), pasteFilename(share.title))}>
+              <Download /> Download
+            </Button>
+          </div>
         </div>
         <pre key={page} className="code-view" tabIndex={0} aria-label="Paste contents"><code>
           {lines.map((line, index) => (

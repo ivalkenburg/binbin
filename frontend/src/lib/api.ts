@@ -95,4 +95,5 @@ export const discardUpload = (ownerId: string, key: string, signal: AbortSignal)
   request<UploadStatus>('/uploads/' + encodeURIComponent(key) + '/discard', { ...jsonOptions('POST', undefined, ownerId), signal })
 export const fileHref = (token: string, entry: string, download = false) =>
   `/api/public/shares/${encodeURIComponent(token)}/files/${encodeURIComponent(entry)}${download ? '?download=1' : ''}`
+export const rawHref = (token: string) => `/s/${encodeURIComponent(token)}/raw`
 export const zipHref = (token: string) => `/api/public/shares/${encodeURIComponent(token)}/archive.zip`

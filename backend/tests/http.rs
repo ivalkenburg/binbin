@@ -2426,3 +2426,76 @@ async fn share_pages_carry_link_preview_tags() {
         );
     }
 }
+
+#[tokio::test]
+async fn raw_pastes_are_plain_text_and_count_as_opens() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let text = "<script>alert(1)</script>\nÜber\n";
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"text": text, "language": "html"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let raw = format!("{}/raw", share["url"].as_str().unwrap().replace(ORIGIN, ""));
+
+    let own = fixture.get(&raw, Some(&owner)).await;
+    assert_eq!(own.status(), StatusCode::OK);
+    let response = fixture.get(&raw, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff"
+    );
+    assert!(
+        response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox")
+    );
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = to_bytes(response.into_body(), 10_000).await.unwrap();
+    assert_eq!(&body[..], text.as_bytes());
+    let listed = json_body(
+        fixture.get("/api/shares", Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["items"][0]["openCount"], 1);
+
+    let files = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(draft("a.txt", 1), &[("file-0", b"a")])),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let files_raw = format!("{}/raw", files["url"].as_str().unwrap().replace(ORIGIN, ""));
+    assert_eq!(
+        fixture.get(&files_raw, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query("UPDATE shares SET expires_at = 1")
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.get(&raw, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}

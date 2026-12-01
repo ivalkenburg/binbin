@@ -15,6 +15,9 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   server: {
-    proxy: { '/api': process.env.BINBIN_API_TARGET ?? 'http://127.0.0.1:8080' },
+    proxy: {
+      '/api': process.env.BINBIN_API_TARGET ?? 'http://127.0.0.1:8080',
+      '^/s/[^/]+/raw$': process.env.BINBIN_API_TARGET ?? 'http://127.0.0.1:8080',
+    },
   },
 })

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Archive, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Search, Trash2 } from 'lucide-react'
+import { Archive, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
@@ -13,10 +13,11 @@ type ShareListProps = {
   version: number
   refreshToken: number
   onCopy: (share: OwnedShare) => Promise<boolean>
+  onRename: (share: OwnedShare) => void
   onDelete: (share: OwnedShare) => void
 }
 
-export function ShareList({ ownerId, version, refreshToken, onCopy, onDelete }: ShareListProps) {
+export function ShareList({ ownerId, version, refreshToken, onCopy, onRename, onDelete }: ShareListProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
   const [hasShares, setHasShares] = useState(false)
@@ -102,7 +103,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onDelete }: 
             </TableHeader>
             <TableBody>
               {page.items.map((share) => (
-                <ShareRow key={share.id} share={share} onCopy={onCopy} onDelete={onDelete} />
+                <ShareRow key={share.id} share={share} onCopy={onCopy} onRename={onRename} onDelete={onDelete} />
               ))}
             </TableBody>
           </Table>
@@ -124,9 +125,10 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onDelete }: 
   )
 }
 
-function ShareRow({ share, onCopy, onDelete }: {
+function ShareRow({ share, onCopy, onRename, onDelete }: {
   share: OwnedShare
   onCopy: ShareListProps['onCopy']
+  onRename: ShareListProps['onRename']
   onDelete: ShareListProps['onDelete']
 }) {
   const paste = share.kind === 'paste'
@@ -163,6 +165,7 @@ function ShareRow({ share, onCopy, onDelete }: {
             <DropdownMenuContent align="end">
               <DropdownMenuItem asChild><a href={share.url} target="_blank" rel="noreferrer"><ExternalLink /> Open share</a></DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onCopy(share)}><Copy /> Copy link</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onRename(share)}><Pencil /> Rename share</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => onDelete(share)}><Trash2 /> Delete share</DropdownMenuItem>
             </DropdownMenuContent>

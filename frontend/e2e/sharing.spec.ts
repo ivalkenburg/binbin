@@ -507,4 +507,12 @@ test('preserves search focus after zero-result clears and keeps pagination on ta
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(prev).toBeEnabled()
   await expect(page.locator('.shares-table tbody a.share-name').first()).toHaveText(pageTwoFirst ?? '')
+
+  await page.locator('.shares-table tbody tr').first().getByRole('button', { name: /^Actions for / }).click()
+  await page.getByRole('menuitem', { name: 'Rename share' }).click()
+  const rename = page.getByRole('dialog', { name: 'Rename share' })
+  await rename.getByLabel('Share name').fill('Renamed on page two')
+  await rename.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByRole('link', { name: 'Renamed on page two', exact: true })).toBeVisible()
+  await expect(prev).toBeEnabled()
 })

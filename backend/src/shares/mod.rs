@@ -9,7 +9,7 @@ use axum::{
         rejection::{JsonRejection, QueryRejection},
     },
     http::StatusCode,
-    routing::post,
+    routing::{MethodRouter, patch, post},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, Transaction};
@@ -236,13 +236,18 @@ struct PasteDraft {
     language: String,
 }
 
-pub(crate) fn title(input: &str, fallback: &str) -> Result<String> {
+fn checked_title(input: &str) -> Result<&str> {
     let input = input.trim();
     if input.chars().count() > 120 || input.chars().any(char::is_control) {
         return Err(ApiError::invalid(
             "Use a share name of up to 120 characters without control characters.",
         ));
     }
+    Ok(input)
+}
+
+pub(crate) fn title(input: &str, fallback: &str) -> Result<String> {
+    let input = checked_title(input)?;
     if !input.is_empty() {
         return Ok(input.to_owned());
     }
@@ -343,7 +348,49 @@ async fn create_paste(
     Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
 }
 
-pub async fn delete(
+#[derive(Deserialize)]
+struct RenameDraft {
+    title: String,
+}
+
+pub fn item_route() -> MethodRouter<AppState> {
+    patch(rename)
+        .delete(delete)
+        .layer(DefaultBodyLimit::max(4096))
+}
+
+async fn rename(
+    State(state): State<AppState>,
+    owner: User,
+    Path(id): Path<String>,
+    request: std::result::Result<Json<RenameDraft>, JsonRejection>,
+) -> Result<Json<OwnedShare>> {
+    let RenameDraft { title: input } = json(request)?;
+    let next_title = checked_title(&input)?;
+    if next_title.is_empty() {
+        return Err(ApiError::invalid("Enter a share name."));
+    }
+    let mut updated: Vec<Share> = sqlx::query_as(
+        "UPDATE shares SET title = ?, search_title = ? WHERE id = ? AND owner_id = ?
+         RETURNING id, token, title, kind, created_at, file_count, total_bytes, line_count, has_folders",
+    )
+    .bind(next_title)
+    .bind(next_title.to_lowercase())
+    .bind(&id)
+    .bind(&owner.id)
+    .fetch_all(&state.db)
+    .await?;
+    let share = updated.pop().ok_or_else(ApiError::missing)?;
+    tracing::info!(
+        event = "share.renamed",
+        share_id = %share.id,
+        user_id = %owner.id,
+        "Renamed share"
+    );
+    Ok(Json(share.owned(&state.public_origin)))
+}
+
+async fn delete(
     State(state): State<AppState>,
     owner: User,
     Path(id): Path<String>,

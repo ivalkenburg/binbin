@@ -48,11 +48,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   })
 }
 
-function postOptions(body?: unknown, ownerId?: string): RequestInit {
+function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string): RequestInit {
   const headers = new Headers()
   if (ownerId) headers.set(OWNER_HEADER, ownerId)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
-  return { method: 'POST', headers, body: JSON.stringify(body) }
+  return { method, headers, body: JSON.stringify(body) }
 }
 
 export type Session = { userId: string; username: string; limits: Limits }
@@ -63,13 +63,13 @@ export type UploadStatus =
 
 export const loadSession = (signal?: AbortSignal) => request<Session>('/session', { signal })
 export async function login(username: string, password: string) {
-  const response = await fetchResponse('/login', postOptions({ username, password }))
+  const response = await fetchResponse('/login', jsonOptions('POST', { username, password }))
   // The cookie is set in the response headers. A later session check tells the
   // workspace which account actually won if more than one tab signs in.
   void response.body?.cancel().catch(() => undefined)
 }
 
-export const logout = (ownerId: string) => request<void>('/logout', postOptions(undefined, ownerId))
+export const logout = (ownerId: string) => request<void>('/logout', jsonOptions('POST', undefined, ownerId))
 export function listShares(ownerId: string, query: string, kind: string, before: string | null, signal: AbortSignal) {
   const params = new URLSearchParams({ q: query.trim() })
   if (kind !== 'all') params.set('kind', kind)
@@ -77,7 +77,9 @@ export function listShares(ownerId: string, query: string, kind: string, before:
   return request<SharePage>('/shares?' + params, { headers: { [OWNER_HEADER]: ownerId }, signal })
 }
 export const createPaste = (ownerId: string, title: string, text: string, language: Language, signal?: AbortSignal) =>
-  request<OwnedShare>('/shares/pastes', { ...postOptions({ title, text, language }, ownerId), signal })
+  request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language }, ownerId), signal })
+export const renameShare = (ownerId: string, id: string, title: string) =>
+  request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', { title }, ownerId))
 export async function deleteShare(ownerId: string, id: string) {
   try {
     await request<void>('/shares/' + encodeURIComponent(id), { method: 'DELETE', headers: { [OWNER_HEADER]: ownerId } })
@@ -89,6 +91,6 @@ export async function deleteShare(ownerId: string, id: string) {
 export const publicShare = (token: string, signal?: AbortSignal) => request<PublicShare>('/public/shares/' + encodeURIComponent(token), { signal })
 export const uploadStatus = (ownerId: string, key: string, signal?: AbortSignal) => request<UploadStatus>('/uploads/' + encodeURIComponent(key), { headers: { [OWNER_HEADER]: ownerId }, signal })
 export const discardUpload = (ownerId: string, key: string, signal: AbortSignal) =>
-  request<UploadStatus>('/uploads/' + encodeURIComponent(key) + '/discard', { ...postOptions(undefined, ownerId), signal })
+  request<UploadStatus>('/uploads/' + encodeURIComponent(key) + '/discard', { ...jsonOptions('POST', undefined, ownerId), signal })
 export const fileHref = (token: string, entry: string) => `/api/public/shares/${encodeURIComponent(token)}/files/${encodeURIComponent(entry)}`
 export const zipHref = (token: string) => `/api/public/shares/${encodeURIComponent(token)}/archive.zip`

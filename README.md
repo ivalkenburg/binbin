@@ -33,6 +33,8 @@ Binbin allows four simultaneous uploads, up to 30 minutes per transfer, with a 6
 
 Downloads stream from disk. ZIP downloads store files without compression. The maximum file, entry, and path sizes keep archives within classic ZIP limits. Folder pickers preserve the paths provided by the browser. Drag and drop also preserves empty directories when the browser exposes them. For portable ZIP extraction, new uploads reject paths that collide after case-insensitive comparison and Unicode normalization.
 
+Use the actions menu in Active shares to rename a share. Its existing link continues to work.
+
 ### Configure HTTPS
 
 Put a TLS reverse proxy in front of Binbin for access beyond the local machine. Set `BINBIN_PUBLIC_URL` to the final HTTPS origin and preserve the browser's `Origin` header. Forward the entire site to Binbin, including the frontend and `/api`. Allow enough request space for the configured file limit plus the JSON manifest and multipart framing. Allow up to 30 minutes for an upload and its commit. Disable request buffering so Binbin receives file data as it arrives, and disable response buffering for streamed downloads. Omit recipient paths and tokens from access logs at each proxy or load balancer.

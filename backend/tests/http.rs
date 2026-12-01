@@ -1952,3 +1952,108 @@ async fn request_logs_use_route_templates_and_skip_health_and_assets() {
     assert!(denial["span"]["request_id"].is_string());
     assert_eq!(denial["span"], access[0]["span"]);
 }
+
+#[tokio::test]
+async fn rename_share_validates_updates_search_and_isolates_owners() {
+    let fixture = Fixture::new().await;
+    let alice = fixture.user("alice").await;
+    let bob = fixture.user("bob").await;
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&alice),
+                json!({"title": "Original name", "text": "hello", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let route = format!("/api/shares/{}", share["id"].as_str().unwrap());
+
+    assert_eq!(
+        fixture
+            .json("PATCH", &route, None, json!({"title": "Private share"}))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        fixture
+            .json("PATCH", &route, Some(&bob), json!({"title": "Other owner"}))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let stale = fixture
+        .request(
+            request("PATCH", &route, Some(&alice))
+                .header("x-binbin-owner", "stale-owner")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"title":"Stale workspace"}"#))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(
+        json_body(stale, StatusCode::CONFLICT).await["code"],
+        "session_changed"
+    );
+
+    for bad in ["", "   ", "bad\nname", &"a".repeat(121)] {
+        let rejected = fixture
+            .json("PATCH", &route, Some(&alice), json!({"title": bad}))
+            .await;
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(
+        fixture
+            .json(
+                "PATCH",
+                &route,
+                Some(&alice),
+                json!({"title": "a".repeat(4096)})
+            )
+            .await
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    let renamed = json_body(
+        fixture
+            .json(
+                "PATCH",
+                &route,
+                Some(&alice),
+                json!({"title": "  Renamed Über Share  "}),
+            )
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(renamed["title"], "Renamed Über Share");
+    assert_eq!(renamed["id"], share["id"]);
+    assert_eq!(renamed["url"], share["url"]);
+
+    let search = json_body(
+        fixture.get("/api/shares?q=%C3%BCber", Some(&alice)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(search["total"], 1);
+    assert_eq!(search["items"][0]["title"], "Renamed Über Share");
+
+    let old_search = json_body(
+        fixture.get("/api/shares?q=original", Some(&alice)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(old_search["total"], 0);
+
+    let public = json_body(
+        fixture.get(&public_path(&share), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(public["title"], "Renamed Über Share");
+}

@@ -82,6 +82,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
     return { staged, selectionLabel, selectedBytes: byteCount(entries) }
   }, [entries])
   const visibleItems = expanded ? staged : staged.slice(0, 3)
+  const createdId = created?.id
 
   useEffect(() => {
     if (!transfer) return
@@ -93,8 +94,8 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
   }, [transfer])
 
   useEffect(() => {
-    if (created) receiptHeading.current?.focus()
-  }, [created])
+    if (createdId) receiptHeading.current?.focus()
+  }, [createdId])
 
   useEffect(() => {
     if (interruption && interruption.action !== 'edit') retryButton.current?.focus()

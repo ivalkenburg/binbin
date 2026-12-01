@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
 };
 use serde::de::DeserializeOwned;
 use sqlx::SqlitePool;
@@ -78,7 +78,7 @@ pub fn router(state: AppState) -> Router {
         .route("/shares/files", shares::upload::route(&state.config))
         .route("/uploads/{key}", get(shares::upload::get_status))
         .route("/uploads/{key}/discard", post(shares::upload::discard))
-        .route("/shares/{id}", delete(shares::delete))
+        .route("/shares/{id}", shares::item_route())
         .route("/public/shares/{token}", get(shares::public))
         .route(
             "/public/shares/{token}/files/{entry_id}",

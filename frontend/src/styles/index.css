@@ -455,8 +455,9 @@ h1 {
 .working { animation: rotation 900ms linear infinite; }
 @keyframes rotation { to { rotate: 360deg; } }
 
-.delete-dialog { max-width: min(calc(100% - 32px), 435px); border-radius: var(--radius); }
-.delete-dialog .action-error { margin: 0; }
+.delete-dialog, .rename-dialog { max-width: min(calc(100% - 32px), 435px); border-radius: var(--radius); }
+.delete-dialog .action-error, .rename-dialog .action-error { margin: 0; }
+.rename-form { display: grid; gap: 16px; }
 .delete-dialog [data-slot="alert-dialog-description"] { overflow-wrap: anywhere; }
 .delete-dialog [data-slot="alert-dialog-action"] { background: var(--destructive); color: #fff; }
 .delete-dialog [data-slot="alert-dialog-action"]:hover:not(:disabled) { opacity: .9; }

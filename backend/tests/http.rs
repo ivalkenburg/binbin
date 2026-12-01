@@ -2208,11 +2208,12 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     let created = paste["createdAt"].as_i64().unwrap();
     assert_eq!(paste["expiresAt"].as_i64().unwrap(), created + hour);
 
+    let file_retry_key = retry_key();
     let files = json_body(
         fixture
             .request(upload_request(
                 &owner,
-                &retry_key(),
+                &file_retry_key,
                 Body::from(multipart(
                     json!({"title": "Files", "expiresIn": "7d", "entries": [
                         {"path": "a.txt", "kind": "file", "part": "file-0", "size": 5}
@@ -2229,6 +2230,21 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
         files["expiresAt"].as_i64().unwrap(),
         files_created + 7 * 24 * hour
     );
+    let upload_status = format!("/api/uploads/{file_retry_key}");
+    let committed = json_body(
+        fixture.get(&upload_status, Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(committed["state"], "committed");
+    assert_eq!(committed["share"]["expiresAt"], files["expiresAt"]);
+    let public_files = json_body(
+        fixture.get(&public_path(&files), Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let entry = public_files["entries"][0]["id"].as_str().unwrap();
+    let file_path = format!("{}/files/{entry}", public_path(&files));
 
     for (query, expected) in [
         ("limit=1", created + hour),
@@ -2301,6 +2317,8 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     for path in [
         public_path(&paste),
         public_path(&files),
+        file_path.clone(),
+        format!("{file_path}?download=1"),
         format!("{}/archive.zip", public_path(&files)),
     ] {
         assert_eq!(
@@ -2317,6 +2335,12 @@ async fn shares_expire_immediately_and_maintenance_deletes_them() {
     assert_eq!(list["total"], 1);
     assert_eq!(list["items"][0]["id"], never["id"]);
     assert!(list["nextExpiryInMs"].is_null());
+    let revoked = json_body(
+        fixture.get(&upload_status, Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(revoked["state"], "revoked");
     assert_eq!(
         fixture
             .json("PATCH", &route, Some(&owner), json!({"expiresIn": "1d"}))
@@ -2372,6 +2396,7 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
 
     let own = json_body(fixture.get(&path, Some(&owner)).await, StatusCode::OK).await;
     assert!(own.get("openCount").is_none());
+    assert!(own.get("lastOpenedAt").is_none());
     let listed = json_body(
         fixture.get("/api/shares", Some(&owner)).await,
         StatusCode::OK,
@@ -2383,11 +2408,12 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
     let before = db::now();
     json_body(fixture.get(&path, None).await, StatusCode::OK).await;
     json_body(fixture.get(&path, Some(&friend)).await, StatusCode::OK).await;
-    json_body(
-        fixture.get(&path, Some("binbin_session=expired")).await,
-        StatusCode::OK,
-    )
-    .await;
+    sqlx::query("UPDATE sessions SET expires_at = 0")
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    json_body(fixture.get(&path, Some(&owner)).await, StatusCode::OK).await;
+    let owner = fixture.login("owner", "test password").await;
     let listed = json_body(
         fixture.get("/api/shares", Some(&owner)).await,
         StatusCode::OK,

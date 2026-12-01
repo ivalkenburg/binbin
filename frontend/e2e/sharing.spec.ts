@@ -59,7 +59,9 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
     expect(await rawText.text()).toContain('<script>window.pasteRan = true</script>')
     expect(await reader.locator('.topbar').evaluate((bar) => getComputedStyle(bar).backgroundColor)).toBe(ownerBar)
     await expect(reader.locator('.brand-mark')).toHaveAttribute('data-logo', 'trays')
-    for (const href of await reader.locator('link[rel~="icon"], link[rel="apple-touch-icon"]').evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href))) {
+    const icons = reader.locator('link[rel~="icon"], link[rel="apple-touch-icon"]')
+    await expect(icons).toHaveCount(4)
+    for (const href of await icons.evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href))) {
       expect((await recipient.request.get(href)).status(), href).toBe(200)
     }
     await reader.getByRole('button', { name: 'Switch to dark mode' }).click()

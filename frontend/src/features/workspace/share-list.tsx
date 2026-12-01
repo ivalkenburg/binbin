@@ -95,7 +95,6 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
             <TableHeader>
               <TableRow>
                 <TableHead scope="col">Name</TableHead>
-                <TableHead scope="col" className="share-type-col">Type</TableHead>
                 <TableHead scope="col" className="share-details-col">Details</TableHead>
                 <TableHead scope="col" className="share-activity-col">Activity</TableHead>
                 <TableHead scope="col" className="share-date-col">Created</TableHead>
@@ -145,19 +144,21 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
   const opened = share.lastOpenedAt === null ? null : new Date(share.lastOpenedAt)
   const activity = share.openCount ? openLabel(share.openCount) : 'Not opened yet'
   const left = share.expiresAt === null ? null : expiresIn(share.expiresAt)
+  // Wrap the phone summary between parts, never inside one.
+  const mobileDetails = [details, relative, share.openCount ? openLabel(share.openCount) : 'not opened', left && `expires ${left}`]
+    .filter(Boolean).map((part) => String(part).replaceAll(' ', '\u00a0')).join(' · ')
   const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
   return (
     <TableRow>
       <TableCell>
-        <a className="share-name" href={share.url} title={share.title}>
-          <span className="type-icon" data-type={share.kind}><Icon size={16} aria-hidden="true" /></span>
+        <a className="share-name" href={share.url} aria-description={type}>
+          <span className="type-icon" data-type={share.kind} title={type}><Icon size={16} aria-hidden="true" /></span>
           <span className="share-name-text">
-            <span>{share.title}</span>
-            <span className="mobile-share-details">{type} · {details} · {relative} · {share.openCount ? openLabel(share.openCount) : 'not opened'}{left && ` · expires ${left}`}</span>
+            <span title={share.title}>{share.title}</span>
+            <span className="mobile-share-details">{mobileDetails}</span>
           </span>
         </a>
       </TableCell>
-      <TableCell className="share-type-col"><span className="type-label">{type}</span></TableCell>
       <TableCell className="share-details-col">{details}</TableCell>
       <TableCell className="share-activity-col">
         <span className="share-opens" data-empty={!share.openCount}>{activity}</span>

@@ -200,9 +200,14 @@ describe('paste pagination', () => {
 describe('expiresIn', () => {
   const now = Date.UTC(2026, 0, 1)
   it('rounds the remaining time to the nearest unit', () => {
-    expect(expiresIn(now + 30_000, now)).toBe('in 1m')
+    expect(expiresIn(now + 1, now)).toBe('in 1m')
+    expect(expiresIn(now + 58 * 60_000 + 29_999, now)).toBe('in 58m')
+    expect(expiresIn(now + 58 * 60_000 + 30_000, now)).toBe('in 59m')
     expect(expiresIn(now + 59 * 60_000, now)).toBe('in 59m')
-    expect(expiresIn(now + 3 * 3_600_000 + 1, now)).toBe('in 3h')
+    expect(expiresIn(now + 90 * 60_000 - 1, now)).toBe('in 1h')
+    expect(expiresIn(now + 90 * 60_000, now)).toBe('in 2h')
+    expect(expiresIn(now + 36 * 3_600_000 - 1, now)).toBe('in 1d')
+    expect(expiresIn(now + 36 * 3_600_000, now)).toBe('in 2d')
     expect(expiresIn(now + 7 * 86_400_000, now)).toBe('in 7d')
     expect(expiresIn(now + 30 * 86_400_000 - 120_000, now)).toBe('in 30d')
     expect(expiresIn(now + 23 * 3_600_000 + 50 * 60_000, now)).toBe('in 1d')

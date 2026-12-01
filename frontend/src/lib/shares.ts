@@ -113,12 +113,13 @@ export function relativeDate(createdAt: number) {
 
 /** Time left before a share expires, rounded to the nearest unit, or null once it has passed. */
 export function expiresIn(expiresAt: number, now = Date.now()) {
-  const minutes = Math.ceil((expiresAt - now) / 60_000)
-  if (minutes <= 0) return null
+  const remaining = expiresAt - now
+  if (remaining <= 0) return null
+  const minutes = Math.max(1, Math.round(remaining / 60_000))
   if (minutes < 60) return `in ${minutes}m`
-  const hours = Math.round(minutes / 60)
+  const hours = Math.round(remaining / 3_600_000)
   if (hours < 24) return `in ${hours}h`
-  return `in ${Math.round(hours / 24)}d`
+  return `in ${Math.round(remaining / 86_400_000)}d`
 }
 
 export const expiresSoon = (expiresAt: number, now = Date.now()) => expiresAt - now < 86_400_000

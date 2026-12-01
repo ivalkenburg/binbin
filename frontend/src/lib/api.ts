@@ -78,8 +78,9 @@ export function listShares(ownerId: string, query: string, kind: string, before:
 }
 export const createPaste = (ownerId: string, title: string, text: string, language: Language, expiresIn: Expiry, signal?: AbortSignal) =>
   request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language, expiresIn }, ownerId), signal })
-export const renameShare = (ownerId: string, id: string, title: string) =>
-  request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', { title }, ownerId))
+export type ShareChanges = { title?: string; expiresIn?: Expiry }
+export const updateShare = (ownerId: string, id: string, changes: ShareChanges) =>
+  request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', changes, ownerId))
 export async function deleteShare(ownerId: string, id: string) {
   try {
     await request<void>('/shares/' + encodeURIComponent(id), { method: 'DELETE', headers: { [OWNER_HEADER]: ownerId } })

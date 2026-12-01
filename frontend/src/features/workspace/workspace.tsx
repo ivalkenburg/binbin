@@ -10,8 +10,9 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { deleteShare, renameShare } from '@/lib/api'
-import type { Limits, OwnedShare } from '@/lib/shares'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { deleteShare, updateShare } from '@/lib/api'
+import { expiresIn, expiries, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
 
 export function Workspace({ ownerId, limits, copy, notify }: {
   ownerId: string
@@ -22,14 +23,15 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   const [version, setVersion] = useState(0)
   const [refreshToken, setRefreshToken] = useState(0)
   const [created, setCreated] = useState<OwnedShare | null>(null)
-  const [pendingRename, setPendingRename] = useState<OwnedShare | null>(null)
-  const [renameTitle, setRenameTitle] = useState('')
-  const [renaming, setRenaming] = useState(false)
-  const [renameError, setRenameError] = useState('')
+  const [pendingEdit, setPendingEdit] = useState<OwnedShare | null>(null)
+  const [editTitle, setEditTitle] = useState('')
+  const [editExpiry, setEditExpiry] = useState<Expiry | 'keep'>('keep')
+  const [saving, setSaving] = useState(false)
+  const [editError, setEditError] = useState('')
   const [pendingDelete, setPendingDelete] = useState<OwnedShare | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState('')
-  const renameInput = useRef<HTMLInputElement>(null)
+  const titleInput = useRef<HTMLInputElement>(null)
   const refresh = () => setVersion((previous) => previous + 1)
   const copyLink = (share: OwnedShare) => copy(share.url, 'Share link copied')
 
@@ -41,22 +43,30 @@ export function Workspace({ ownerId, limits, copy, notify }: {
     return () => document.removeEventListener('visibilitychange', refreshVisible)
   }, [])
 
-  async function confirmRename(event: FormEvent) {
+  async function confirmEdit(event: FormEvent) {
     event.preventDefault()
-    const nextTitle = renameTitle.trim()
-    if (!pendingRename || renaming || !nextTitle) return
-    setRenaming(true)
-    setRenameError('')
+    const nextTitle = editTitle.trim()
+    if (!pendingEdit || saving || !nextTitle) return
+    const changes = {
+      title: nextTitle === pendingEdit.title ? undefined : nextTitle,
+      expiresIn: editExpiry === 'keep' ? undefined : editExpiry,
+    }
+    if (!changes.title && !changes.expiresIn) {
+      setPendingEdit(null)
+      return
+    }
+    setSaving(true)
+    setEditError('')
     try {
-      const updated = await renameShare(ownerId, pendingRename.id, nextTitle)
+      const updated = await updateShare(ownerId, pendingEdit.id, changes)
       setCreated((current) => current?.id === updated.id ? updated : current)
       setRefreshToken((previous) => previous + 1)
-      setPendingRename(null)
-      notify('Share renamed')
+      setPendingEdit(null)
+      notify('Share updated')
     } catch (error) {
-      setRenameError(error instanceof Error ? error.message : 'The share could not be renamed. Try again.')
+      setEditError(error instanceof Error ? error.message : 'The share could not be updated. Try again.')
     } finally {
-      setRenaming(false)
+      setSaving(false)
     }
   }
 
@@ -96,41 +106,54 @@ export function Workspace({ ownerId, limits, copy, notify }: {
         version={version}
         refreshToken={refreshToken}
         onCopy={copyLink}
-        onRename={(share) => { setRenameError(''); setRenameTitle(share.title); setPendingRename(share) }}
+        onEdit={(share) => { setEditError(''); setEditTitle(share.title); setEditExpiry('keep'); setPendingEdit(share) }}
         onDelete={(share) => { setDeleteError(''); setPendingDelete(share) }}
       />
-      <Dialog open={Boolean(pendingRename)} onOpenChange={(open) => { if (!open && !renaming) setPendingRename(null) }}>
+      <Dialog open={Boolean(pendingEdit)} onOpenChange={(open) => { if (!open && !saving) setPendingEdit(null) }}>
         <DialogContent
-          className="rename-dialog"
+          className="edit-dialog"
           onOpenAutoFocus={(event) => {
             event.preventDefault()
-            renameInput.current?.focus()
-            renameInput.current?.select()
+            titleInput.current?.focus()
+            titleInput.current?.select()
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             document.getElementById('active-shares')?.focus()
           }}
         >
-          <form className="rename-form" onSubmit={confirmRename} aria-busy={renaming}>
+          <form className="edit-form" onSubmit={confirmEdit} aria-busy={saving}>
             <DialogHeader>
-              <DialogTitle>Rename share</DialogTitle>
+              <DialogTitle>Edit share</DialogTitle>
               <DialogDescription>
-                Renaming keeps the same share link.
+                Changes keep the same share link.
               </DialogDescription>
             </DialogHeader>
-            <Input
-              ref={renameInput}
-              aria-label="Share name"
-              value={renameTitle}
-              onChange={(event) => { setRenameError(''); setRenameTitle(event.target.value) }}
-              readOnly={renaming}
-            />
-            {renameError && <p className="action-error" role="alert">{renameError}</p>}
+            <div className="edit-fields">
+              <label htmlFor="edit-share-name">Name</label>
+              <Input
+                id="edit-share-name"
+                ref={titleInput}
+                value={editTitle}
+                onChange={(event) => { setEditError(''); setEditTitle(event.target.value) }}
+                readOnly={saving}
+              />
+              <label id="edit-share-expiry">Expires</label>
+              <Select value={editExpiry} onValueChange={(value) => { setEditError(''); setEditExpiry(value as Expiry | 'keep') }} disabled={saving}>
+                <SelectTrigger aria-labelledby="edit-share-expiry" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="keep">Keep current · {currentExpiry(pendingEdit)}</SelectItem>
+                  {Object.entries(expiries).map(([id, label]) => (
+                    <SelectItem key={id} value={id}>{id === 'never' ? 'Never' : `In ${label} from now`}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {editError && <p className="action-error" role="alert">{editError}</p>}
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={renaming} onClick={() => setPendingRename(null)}>Cancel</Button>
-              <Button type="submit" disabled={renaming || !renameTitle.trim()}>
-                {renaming ? 'Saving…' : 'Save'}
+              <Button type="button" variant="outline" disabled={saving} onClick={() => setPendingEdit(null)}>Cancel</Button>
+              <Button type="submit" disabled={saving || !editTitle.trim()}>
+                {saving ? 'Saving…' : 'Save'}
               </Button>
             </DialogFooter>
           </form>
@@ -158,4 +181,9 @@ export function Workspace({ ownerId, limits, copy, notify }: {
       </AlertDialog>
     </main>
   )
+}
+
+function currentExpiry(share: OwnedShare | null) {
+  if (share?.expiresAt == null) return 'never'
+  return expiresIn(share.expiresAt) ?? 'expired'
 }

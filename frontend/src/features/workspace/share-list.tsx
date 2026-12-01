@@ -24,6 +24,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   const [settled, setSettled] = useState<{ queryKey: string; fetchKey: string; page?: SharePage; error?: string }>()
   const [cursors, setCursors] = useState<{ version: number; items: string[] }>({ version, items: [] })
   const [reload, setReload] = useState(0)
+  const [now, setNow] = useState(Date.now)
   const search = query.trim()
   const stack = cursors.version === version ? cursors.items : []
   const cursor = stack.at(-1) ?? null
@@ -32,6 +33,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   const result = settled?.queryKey === queryKey ? settled : undefined
   const { page, error } = result ?? {}
   const loading = settled?.fetchKey !== fetchKey
+  const hasRows = Boolean(page?.items.length)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -44,6 +46,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
           setCursors({ version, items: [] })
           return
         }
+        setNow(Date.now())
         setSettled({ queryKey, fetchKey, page })
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -63,6 +66,12 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
     if (page?.nextExpiryInMs == null) return
     return atExpiry(Date.now() + page.nextExpiryInMs, () => setReload((count) => count + 1))
   }, [page])
+
+  useEffect(() => {
+    if (!hasRows) return
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [hasRows])
 
   function navigate(items: string[]) {
     setCursors({ version, items })
@@ -108,7 +117,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
             </TableHeader>
             <TableBody>
               {page.items.map((share) => (
-                <ShareRow key={share.id} share={share} onCopy={onCopy} onEdit={onEdit} onDelete={onDelete} />
+                <ShareRow key={share.id} share={share} now={now} onCopy={onCopy} onEdit={onEdit} onDelete={onDelete} />
               ))}
             </TableBody>
           </Table>
@@ -130,8 +139,9 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   )
 }
 
-function ShareRow({ share, onCopy, onEdit, onDelete }: {
+function ShareRow({ share, now, onCopy, onEdit, onDelete }: {
   share: OwnedShare
+  now: number
   onCopy: ShareListProps['onCopy']
   onEdit: ShareListProps['onEdit']
   onDelete: ShareListProps['onDelete']
@@ -145,15 +155,16 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
     ? lines + (lines === 1 ? ' line' : ' lines')
     : `${fileLabel(share.fileCount)} · ${formatSize(share.totalBytes)}`
   const date = new Date(share.createdAt)
-  const relative = relativeDate(share.createdAt)
+  const relative = relativeDate(share.createdAt, now)
   const opened = share.lastOpenedAt === null ? null : new Date(share.lastOpenedAt)
   const activity = share.openCount ? openLabel(share.openCount) : 'Not opened yet'
-  const lastOpen = opened && lastOpened(opened.getTime())
-  const left = share.expiresAt === null ? null : expiresIn(share.expiresAt)
+  const lastOpen = opened && lastOpened(opened.getTime(), now)
+  const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
+  const left = expires && expiresIn(expires.getTime(), now)
+  const soon = Boolean(expires && expiresSoon(expires.getTime(), now))
   // Wrap the phone summary between parts, never inside one.
   const mobileDetails = [details, relative, activity, lastOpen, left && `expires ${left}`]
     .filter(Boolean).map((part) => String(part).replaceAll(' ', '\u00a0')).join(' · ')
-  const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
   return (
     <TableRow>
       <TableCell>
@@ -177,8 +188,8 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
       <TableCell className="share-date-col">
         <time dateTime={date.toISOString()} title={date.toLocaleString()}>{relative}</time>
         {expires && left && (
-          <span className="share-subline share-expiry" data-soon={expiresSoon(expires.getTime())} title={`Expires ${expires.toLocaleString()}`}>
-            {expiresSoon(expires.getTime()) && <Clock size={12} aria-hidden="true" />}expires {left}
+          <span className="share-subline share-expiry" data-soon={soon} title={`Expires ${expires.toLocaleString()}`}>
+            {soon && <Clock size={12} aria-hidden="true" />}expires {left}
           </span>
         )}
       </TableCell>
@@ -203,7 +214,7 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
   )
 }
 
-function lastOpened(time: number) {
-  const relative = relativeDate(time)
+function lastOpened(time: number, now: number) {
+  const relative = relativeDate(time, now)
   return 'Last opened ' + (relative === 'Just now' ? 'just now' : relative)
 }

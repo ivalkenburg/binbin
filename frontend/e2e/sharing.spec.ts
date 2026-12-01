@@ -619,7 +619,7 @@ test('renames a file share and opens its files inline or as downloads', async ({
 test('refreshes active shares and clears the ready link at expiry', async ({ page }) => {
   await page.clock.install()
   await signIn(page)
-  const lifetime = 60_000
+  const lifetime = 5 * 60_000
   const createdAt = await page.evaluate(() => Date.now())
   const share: OwnedShare = {
     id: 'expiry-fixture', title: 'Expiring workspace paste', kind: 'paste', url: '/s/expiry-fixture',
@@ -648,9 +648,14 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await page.getByRole('button', { name: 'Create link' }).click()
   await expect(page.getByRole('heading', { name: 'Your link is ready' })).toBeVisible()
   await expect(page.getByRole('link', { name: share.title })).toBeVisible()
+  await expect(page.locator('.share-expiry')).toHaveText('expires in 5m')
+
+  const elapsed = 2 * 60_000
+  await page.clock.fastForward(elapsed)
+  await expect(page.locator('.share-expiry')).toHaveText('expires in 3m')
 
   expired = true
-  await page.clock.fastForward(lifetime + 1000)
+  await page.clock.fastForward(lifetime - elapsed + 1000)
   await expect(page.getByText('No active shares')).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
 })

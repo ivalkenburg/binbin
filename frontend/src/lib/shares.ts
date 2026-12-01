@@ -102,8 +102,8 @@ export function pastePage(text: string, index: PasteIndex, page: number) {
   return lines
 }
 
-export function relativeDate(createdAt: number) {
-  const minutes = Math.max(0, Math.floor((Date.now() - createdAt) / 60_000))
+export function relativeDate(createdAt: number, now = Date.now()) {
+  const minutes = Math.max(0, Math.floor((now - createdAt) / 60_000))
   if (minutes === 0) return 'Just now'
   if (minutes < 60) return minutes + 'm ago'
   if (minutes < 1440) return Math.floor(minutes / 60) + 'h ago'

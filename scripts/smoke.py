@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
@@ -64,8 +65,12 @@ def ready():
     raise RuntimeError("The container did not become ready")
 
 
+def share_path(share):
+    return urllib.parse.urlsplit(share["url"]).path
+
+
 def metadata_path(share):
-    return "/api/public/shares/" + share["url"].rsplit("/", 1)[1]
+    return "/api/public/shares/" + share_path(share).rsplit("/", 1)[1]
 
 
 def verify_public(paste, files):
@@ -74,6 +79,9 @@ def verify_public(paste, files):
     with call(paste_path, public=True) as response:
         assert response.headers["Cache-Control"] == "no-store"
         assert json.load(response)["text"] == "persistent paste\nline two"
+    with call(share_path(paste) + "/raw", public=True) as response:
+        assert response.headers["Content-Type"] == "text/plain; charset=utf-8"
+        assert response.read() == b"persistent paste\nline two"
     with call(file_path, public=True) as response:
         entries = json.load(response)["entries"]
     entry = next(entry for entry in entries if entry["path"] == FILE_NAME)
@@ -109,7 +117,7 @@ def main():
     }) as response:
         paste = json.load(response)
 
-    manifest = json.dumps({"entries": [
+    manifest = json.dumps({"title": "Files smoke", "entries": [
         {"path": FILE_NAME, "kind": "file", "part": "file-0", "size": PAYLOAD_SIZE},
         {"path": "handoff/empty", "kind": "directory"},
     ]}).encode()
@@ -138,9 +146,16 @@ def main():
         assert b'data-palette="cobalt"' in shell
     with call("/login", public=True) as response:
         assert response.read() == shell
-    with call("/s/" + files["url"].rsplit("/", 1)[1], public=True) as response:
+    with call("/s/unknown", public=True) as response:
         assert response.read() == shell
-        assert response.headers["Referrer-Policy"] == "no-referrer"
+    for share, description in ((paste, "Paste · 2 lines"), (files, "1 file · ")):
+        with call(share_path(share), public=True) as response:
+            assert response.headers["Referrer-Policy"] == "no-referrer"
+            assert response.headers["Cache-Control"] == "no-store"
+            html = response.read()
+            assert b'<div id="root"></div>' in html
+            assert f'<meta property="og:title" content="{share["title"]}"'.encode() in html
+            assert f'<meta property="og:description" content="{description}'.encode() in html
     css = re.search(rb'href="(/assets/[^"]+\.css)"', shell)[1].decode()
     with call(css, public=True) as response:
         assert b"#192c55" in response.read()

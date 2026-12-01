@@ -143,9 +143,10 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
   const relative = relativeDate(share.createdAt)
   const opened = share.lastOpenedAt === null ? null : new Date(share.lastOpenedAt)
   const activity = share.openCount ? openLabel(share.openCount) : 'Not opened yet'
+  const lastOpen = opened && lastOpened(opened.getTime())
   const left = share.expiresAt === null ? null : expiresIn(share.expiresAt)
   // Wrap the phone summary between parts, never inside one.
-  const mobileDetails = [details, relative, share.openCount ? openLabel(share.openCount) : 'not opened', left && `expires ${left}`]
+  const mobileDetails = [details, relative, activity, lastOpen, left && `expires ${left}`]
     .filter(Boolean).map((part) => String(part).replaceAll(' ', '\u00a0')).join(' · ')
   const expires = share.expiresAt === null ? null : new Date(share.expiresAt)
   return (
@@ -164,7 +165,7 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
         <span className="share-opens" data-empty={!share.openCount}>{activity}</span>
         {opened && (
           <time className="share-subline" dateTime={opened.toISOString()} title={`Last opened ${opened.toLocaleString()}`}>
-            {lastOpened(opened.getTime())}
+            {lastOpen}
           </time>
         )}
       </TableCell>
@@ -199,5 +200,5 @@ function ShareRow({ share, onCopy, onEdit, onDelete }: {
 
 function lastOpened(time: number) {
   const relative = relativeDate(time)
-  return relative === 'Just now' ? 'just now' : 'last ' + relative
+  return 'Last opened ' + (relative === 'Just now' ? 'just now' : relative)
 }

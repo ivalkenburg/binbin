@@ -377,7 +377,7 @@ h1 {
 .share-activity-col { width: 17%; font-variant-numeric: tabular-nums; }
 .share-date-col time, .share-activity-col > * { display: block; }
 .share-opens[data-empty="true"] { color: var(--muted-foreground); }
-.share-subline { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.share-subline { display: flex; align-items: center; gap: 4px; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
 .share-expiry[data-soon="true"] { color: var(--warning); font-weight: 560; }
 .shares-table .share-actions-col { width: 91px; }
 .shares-table th:first-child { width: auto; }

@@ -103,6 +103,22 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
   }
 })
 
+test('shows opens and the most recent open on a narrow workspace', async ({ page, request }) => {
+  await signIn(page)
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Share name (optional)').fill('Mobile activity')
+  await page.getByLabel('Text or code').fill('activity example')
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+  const opened = await request.get(url + '/raw')
+  expect(opened.status()).toBe(200)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.reload()
+  const row = page.getByRole('row').filter({ hasText: 'Mobile activity' })
+  await expect(row.getByText(/1\sopen\s·\sLast\sopened\sjust\snow/)).toBeVisible()
+})
+
 test('browses and downloads nested Unicode files through the public tree and ZIP', async ({ page, browser }, testInfo) => {
   await signIn(page)
   const folder = testInfo.outputPath('handoff')

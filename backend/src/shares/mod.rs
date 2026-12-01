@@ -23,7 +23,7 @@ use axum::{
         DefaultBodyLimit, Path, Query, State,
         rejection::{JsonRejection, QueryRejection},
     },
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{MethodRouter, patch, post},
 };
@@ -571,6 +571,7 @@ pub async fn public(
     State(state): State<AppState>,
     Path(token): Path<String>,
     headers: HeaderMap,
+    method: Method,
 ) -> Result<Json<PublicShare>> {
     let mut tx = state.db.begin().await?;
     let share: Share = sqlx::query_as(concat!(
@@ -601,13 +602,15 @@ pub async fn public(
         (None, None, Some(entries))
     };
     tx.commit().await?;
-    share.record_open(&state, &headers).await;
-    tracing::info!(
-        event = "share.viewed",
-        share_id = %share.id,
-        kind = %share.kind,
-        "Viewed public share"
-    );
+    if method == Method::GET {
+        share.record_open(&state, &headers).await;
+        tracing::info!(
+            event = "share.viewed",
+            share_id = %share.id,
+            kind = %share.kind,
+            "Viewed public share"
+        );
+    }
     Ok(Json(PublicShare {
         share,
         text,
@@ -621,6 +624,7 @@ pub async fn raw(
     State(state): State<AppState>,
     Path(token): Path<String>,
     headers: HeaderMap,
+    method: Method,
 ) -> Result<Response> {
     let share: Share = sqlx::query_as(concat!(
         "SELECT ",
@@ -638,14 +642,16 @@ pub async fn raw(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(ApiError::missing)?;
-    share.record_open(&state, &headers).await;
-    tracing::info!(
-        event = "share.viewed",
-        share_id = %share.id,
-        kind = "paste",
-        raw = true,
-        "Viewed raw paste"
-    );
+    if method == Method::GET {
+        share.record_open(&state, &headers).await;
+        tracing::info!(
+            event = "share.viewed",
+            share_id = %share.id,
+            kind = "paste",
+            raw = true,
+            "Viewed raw paste"
+        );
+    }
     Ok((
         [
             (

@@ -2335,6 +2335,15 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
     assert_eq!(share["openCount"], 0);
     assert!(share["lastOpenedAt"].is_null());
     let path = public_path(&share);
+    let raw = format!("{}/raw", share["url"].as_str().unwrap().replace(ORIGIN, ""));
+
+    for path in [&path, &raw] {
+        let response = fixture
+            .request(request("HEAD", path, None).body(Body::empty()).unwrap())
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(to_bytes(response.into_body(), 1).await.unwrap().is_empty());
+    }
 
     let own = json_body(fixture.get(&path, Some(&owner)).await, StatusCode::OK).await;
     assert!(own.get("openCount").is_none());
@@ -2344,6 +2353,7 @@ async fn opens_are_counted_for_everyone_but_the_owner() {
     )
     .await;
     assert_eq!(listed["items"][0]["openCount"], 0);
+    assert!(listed["items"][0]["lastOpenedAt"].is_null());
 
     let before = db::now();
     json_body(fixture.get(&path, None).await, StatusCode::OK).await;

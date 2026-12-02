@@ -384,6 +384,22 @@ impl<W> IdleTimeoutWriter<W> {
         }
         Ok(())
     }
+    fn poll_with_timeout<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        poll: impl FnOnce(&mut W, &mut Context<'_>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match poll(&mut self.inner, cx) {
+            Poll::Ready(result) => {
+                self.armed = false;
+                Poll::Ready(result)
+            }
+            Poll::Pending => match self.check_timeout(cx) {
+                Ok(()) => Poll::Pending,
+                Err(error) => Poll::Ready(Err(error)),
+            },
+        }
+    }
 }
 
 impl<W: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutWriter<W> {
@@ -392,42 +408,15 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutWriter<W> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        match Pin::new(&mut self.inner).poll_write(cx, buf) {
-            Poll::Ready(result) => {
-                self.armed = false;
-                Poll::Ready(result)
-            }
-            Poll::Pending => match self.check_timeout(cx) {
-                Ok(()) => Poll::Pending,
-                Err(error) => Poll::Ready(Err(error)),
-            },
-        }
+        self.poll_with_timeout(cx, |inner, cx| Pin::new(inner).poll_write(cx, buf))
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.inner).poll_flush(cx) {
-            Poll::Ready(result) => {
-                self.armed = false;
-                Poll::Ready(result)
-            }
-            Poll::Pending => match self.check_timeout(cx) {
-                Ok(()) => Poll::Pending,
-                Err(error) => Poll::Ready(Err(error)),
-            },
-        }
+        self.poll_with_timeout(cx, |inner, cx| Pin::new(inner).poll_flush(cx))
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match Pin::new(&mut self.inner).poll_shutdown(cx) {
-            Poll::Ready(result) => {
-                self.armed = false;
-                Poll::Ready(result)
-            }
-            Poll::Pending => match self.check_timeout(cx) {
-                Ok(()) => Poll::Pending,
-                Err(error) => Poll::Ready(Err(error)),
-            },
-        }
+        self.poll_with_timeout(cx, |inner, cx| Pin::new(inner).poll_shutdown(cx))
     }
 }
 

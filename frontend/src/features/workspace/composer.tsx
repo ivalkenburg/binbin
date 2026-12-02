@@ -73,7 +73,8 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
   const filesTab = useRef<HTMLButtonElement>(null)
   const dragDepth = useRef(0)
   const readingFiles = useRef(false)
-  const busy = Boolean(transfer || checking || savingPaste)
+  const transferring = transfer !== null
+  const busy = transferring || checking || savingPaste
   const draftLocked = busy || interruption?.action === 'check' || interruption?.keepDraft === true
   const fileValidation = useMemo(() => validateSelection(entries, limits), [entries, limits])
   const { bytes: pasteBytes, lines: pasteCount } = useMemo(() => pasteStats(paste), [paste])
@@ -97,13 +98,13 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
   const createdId = created?.id
 
   useEffect(() => {
-    if (!transfer) return
+    if (!transferring) return
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault()
     }
     window.addEventListener('beforeunload', warnBeforeUnload)
     return () => window.removeEventListener('beforeunload', warnBeforeUnload)
-  }, [transfer])
+  }, [transferring])
 
   useEffect(() => {
     if (createdId) receiptHeading.current?.focus()

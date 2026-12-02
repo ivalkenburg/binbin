@@ -282,6 +282,15 @@ export function validateSelection(entries: DraftEntry[], limits: Limits): string
   const paths = new Map<string, string>()
   const declared = new Map<string, boolean>()
   const folders = new Set<string>()
+  const register = (candidate: string) => {
+    const key = caseFold(candidate.normalize('NFD')).normalize('NFD')
+    const previous = paths.get(key)
+    if (previous !== undefined && previous !== candidate) {
+      return `“${candidate}” conflicts with “${previous}” when extracting a ZIP. Rename one of them.`
+    }
+    paths.set(key, candidate)
+    return ''
+  }
   let total = 0
   for (const { path, blob } of entries) {
     const segments = path.split('/')
@@ -297,17 +306,18 @@ export function validateSelection(entries: DraftEntry[], limits: Limits): string
     if (blockingFile) return `A file is blocking “${blockingFile}”. Rename or remove one of them.`
     if (isFile && folders.has(path)) return `A file is blocking “${path}”. Rename or remove one of them.`
     declared.set(path, isFile)
-    if (!isFile) folders.add(path)
-    for (const parent of parents) folders.add(parent)
     total += blob?.size ?? 0
     if (total > limits.maxFileBytes) return `“${path}” takes this share over the ${formatSize(limits.maxFileBytes)} limit.`
-    for (const candidate of [path, ...parents]) {
-      const key = caseFold(candidate.normalize('NFD')).normalize('NFD')
-      const previous = paths.get(key)
-      if (previous !== undefined && previous !== candidate) {
-        return `“${candidate}” conflicts with “${previous}” when extracting a ZIP. Rename one of them.`
-      }
-      paths.set(key, candidate)
+    if (!folders.has(path)) {
+      const conflict = register(path)
+      if (conflict) return conflict
+      if (!isFile) folders.add(path)
+    }
+    for (const parent of parents) {
+      if (folders.has(parent)) break
+      const conflict = register(parent)
+      if (conflict) return conflict
+      folders.add(parent)
     }
     if (paths.size > limits.maxEntries) return `“${path}” takes this share over the limit of ${limits.maxEntries.toLocaleString()} files and folders.`
   }

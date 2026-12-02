@@ -542,7 +542,7 @@ test('preserves search focus after zero-result clears and keeps pagination on ta
   await expect(page.locator('.shares-table tbody a.share-name').first()).toHaveText(pageTwoFirst ?? '')
 
   await page.locator('.shares-table tbody tr').first().getByRole('button', { name: /^Actions for / }).click()
-  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  await page.getByRole('menuitem', { name: 'Edit share' }).click()
   const rename = page.getByRole('dialog', { name: 'Edit share' })
   await rename.getByLabel('Name', { exact: true }).fill('Renamed on page two')
   await rename.getByRole('button', { name: 'Save' }).click()
@@ -568,7 +568,7 @@ test('renames a file share and opens its files inline or as downloads', async ({
   await expect(page.locator('.receipt-heading p')).toHaveText('Initial file share')
 
   await page.getByRole('button', { name: 'Actions for Initial file share' }).click()
-  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  await page.getByRole('menuitem', { name: 'Edit share' }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit share' })
   const renameInput = dialog.getByLabel('Name', { exact: true })
   const save = dialog.getByRole('button', { name: 'Save' })
@@ -660,7 +660,7 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await expect(page.getByRole('link', { name: share.title })).toBeVisible()
   await expect(page.locator('.share-expiry')).toHaveText('expires in 5m')
   await page.getByRole('button', { name: 'Actions for ' + share.title }).click()
-  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  await page.getByRole('menuitem', { name: 'Edit share' }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit share' })
   await expect(dialog.getByRole('combobox', { name: 'Expires' })).toHaveText('Keep current · in 5m')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
@@ -677,7 +677,7 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
 
 async function editShare(page: Page, title: string, nextTitle: string, expiry: string) {
   await page.getByRole('button', { name: `Actions for ${title}` }).click()
-  await page.getByRole('menuitem', { name: 'Edit share…' }).click()
+  await page.getByRole('menuitem', { name: 'Edit share' }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit share' })
   await dialog.getByLabel('Name', { exact: true }).fill(nextTitle)
   await dialog.getByRole('combobox', { name: 'Expires' }).click()

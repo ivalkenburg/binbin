@@ -209,7 +209,7 @@ function ShareRow({ share, now, onCopy, onEdit, onDelete }: {
             <DropdownMenuContent align="end">
               <DropdownMenuItem asChild><a href={share.url} target="_blank" rel="noreferrer"><ExternalLink /> Open share</a></DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onCopy(share)}><Copy /> Copy link</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onEdit(share, expires ? left ?? 'expired' : 'never')}><Pencil /> Edit share…</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onEdit(share, expires ? left ?? 'expired' : 'never')}><Pencil /> Edit share</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem variant="destructive" onSelect={() => onDelete(share)}><Trash2 /> Delete share</DropdownMenuItem>
             </DropdownMenuContent>

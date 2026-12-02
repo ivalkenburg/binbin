@@ -489,7 +489,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
                 ))}
               </ul>
               {staged.length > 3 && (
-                <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                <Button type="button" variant="ghost" size="sm" className="w-full" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
                   {expanded ? <ChevronUp /> : <ChevronDown />}
                   {expanded ? 'Show fewer items' : `Show all ${staged.length} items`}
                 </Button>

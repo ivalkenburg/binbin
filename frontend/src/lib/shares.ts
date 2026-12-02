@@ -222,25 +222,22 @@ export function parentPaths(path: string) {
   return parents
 }
 
+function utf8MultibyteWidth(text: string, index: number, code: number) {
+  if (code < 0x800) return 2
+  return code >= 0xd800 && code <= 0xdbff && text.codePointAt(index)! > 0xffff ? 4 : 3
+}
+
 export function utf8Bytes(text: string) {
   let bytes = 0
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
     if (code < 0x80) {
-      bytes += 1
-    } else if (code < 0x800) {
-      bytes += 2
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4
-        i++
-        continue
-      }
-      bytes += 3
-    } else {
-      bytes += 3
+      bytes++
+      continue
     }
+    const width = utf8MultibyteWidth(text, i, code)
+    bytes += width
+    if (width === 4) i++
   }
   return bytes
 }
@@ -255,27 +252,19 @@ export function pasteStats(text: string) {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i)
     if (code < 0x80) {
-      bytes += 1
+      bytes++
       if (i < end && (code === 10 || code === 13)) {
         if (code === 13 && i + 1 < end && text.charCodeAt(i + 1) === 10) {
-          bytes += 1
+          bytes++
           i++
         }
         lines++
       }
-    } else if (code < 0x800) {
-      bytes += 2
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4
-        i++
-        continue
-      }
-      bytes += 3
-    } else {
-      bytes += 3
+      continue
     }
+    const width = utf8MultibyteWidth(text, i, code)
+    bytes += width
+    if (width === 4) i++
   }
   return { bytes, lines }
 }

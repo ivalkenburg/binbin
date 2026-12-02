@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, SESSION_RECHECK, fileHref, loadSession, responseError, zipHref } from './api'
+import { ApiError, SESSION_RECHECK, deleteShare, fileHref, loadSession, logout, rawHref, responseError, zipHref } from './api'
 import { discardUploadStatus, reconcileUpload, sendFiles, type Transfer } from './upload'
 
 const validShare = {
@@ -22,6 +22,8 @@ afterEach(() => {
 describe('api helpers', () => {
   it('builds encoded public download links', () => {
     expect(fileHref('tok/1', 'ent?2')).toBe('/api/public/shares/tok%2F1/files/ent%3F2')
+    expect(fileHref('tok/1', 'ent?2', true)).toBe('/api/public/shares/tok%2F1/files/ent%3F2?download=1')
+    expect(rawHref('tok/1')).toBe('/s/tok%2F1/raw')
     expect(zipHref('tok/1')).toBe('/api/public/shares/tok%2F1/archive.zip')
   })
 
@@ -57,6 +59,37 @@ describe('api helpers', () => {
       code: 'invalid_response',
       retryable: true,
       message: 'The server returned an unreadable response.',
+    })
+  })
+
+  it('handles network errors, aborts, 204 responses, and idempotent delete', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch') }))
+    await expect(loadSession()).rejects.toMatchObject({ code: 'network_error', retryable: true })
+
+    const controller = new AbortController()
+    const abortError = new DOMException('Aborted', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      controller.abort(abortError)
+      throw abortError
+    }))
+    await expect(loadSession(controller.signal)).rejects.toBe(abortError)
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    await expect(logout('owner-1')).resolves.toBeUndefined()
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ code: 'share_not_found', message: 'Missing.' }),
+      { status: 404, headers: { 'Content-Type': 'application/json' } },
+    )))
+    await expect(deleteShare('owner-1', 'share-1')).resolves.toBeUndefined()
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ code: 'storage_unavailable', message: 'Busy.', retryable: true }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } },
+    )))
+    await expect(deleteShare('owner-1', 'share-1')).rejects.toMatchObject({
+      code: 'storage_unavailable',
+      retryable: true,
     })
   })
 })
@@ -187,5 +220,24 @@ describe('sendFiles', () => {
     const timedOut = sendFiles('owner-1', 'key-3', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
     instances[2].dispatch('timeout')
     await expect(timedOut.outcome).rejects.toMatchObject({ code: 'upload_timeout', retryable: true })
+
+    const estimated: Transfer[] = []
+    const malformed = sendFiles('owner-1', 'key-4', '', 'never', [{ path: 'a.txt', blob: new Blob(['hello']) }], (t) => estimated.push(t))
+    instances[3].upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: false, loaded: 2, total: 0 }))
+    expect(estimated).toEqual([{ phase: 'uploading', loaded: 2, total: 5, percent: 40 }])
+    instances[3].status = 201
+    instances[3].response = { kind: 'paste' }
+    instances[3].dispatch('load')
+    await expect(malformed.outcome).rejects.toMatchObject({ code: 'upload_confirmation_unreadable', retryable: true })
+
+    const rejected = sendFiles('owner-1', 'key-5', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    instances[4].status = 413
+    instances[4].response = { code: 'limit_exceeded', message: 'Too large.', retryable: false }
+    instances[4].dispatch('load')
+    await expect(rejected.outcome).rejects.toMatchObject({ code: 'limit_exceeded', retryable: false })
+
+    const errored = sendFiles('owner-1', 'key-6', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
+    instances[5].dispatch('error')
+    await expect(errored.outcome).rejects.toMatchObject({ code: 'network_error', retryable: true })
   })
 })

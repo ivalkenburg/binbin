@@ -688,14 +688,16 @@ async function editShare(page: Page, title: string, nextTitle: string, expiry: s
 test('applies expiry edits from another tab to the ready link', async ({ page, context }) => {
   await page.clock.install()
   await signIn(page, 'carol')
+  const editor = await context.newPage()
+  await editor.goto('/')
+  await expect(editor.getByRole('heading', { name: 'New share' })).toBeVisible()
   await page.getByRole('tab', { name: 'Paste text' }).click()
   await page.getByLabel('Share name (optional)').fill('Created in the first tab')
   await page.getByLabel('Text or code').fill('cross-tab expiry example')
   await page.getByRole('button', { name: 'Create link' }).click()
   const url = await shareLink(page)
 
-  const editor = await context.newPage()
-  await editor.goto('/')
+  await expect(editor.getByRole('link', { name: 'Created in the first tab' })).toBeVisible()
   await editShare(editor, 'Created in the first tab', 'Edited in the second tab', 'In 1 hour from now')
   await expect(page.locator('.receipt-heading p')).toHaveText('Edited in the second tab')
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)

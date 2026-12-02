@@ -138,7 +138,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
         ownerId={ownerId}
         limits={limits}
         created={created}
-        onCreate={(share) => { setCreated(share); refresh() }}
+        onCreate={(share) => { setCreated(share); shareChannel.current?.postMessage(null); refresh() }}
         onNewShare={() => setCreated(null)}
         copyLink={copyLink}
       />

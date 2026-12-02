@@ -22,7 +22,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
 }) {
   const [version, setVersion] = useState(0)
   const [refreshToken, setRefreshToken] = useState(0)
-  const [created, setCreated] = useState<OwnedShare | null>(null)
+  const [receipt, setReceipt] = useState<{ share: OwnedShare; expired: boolean } | null>(null)
   const [pendingEdit, setPendingEdit] = useState<OwnedShare | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editExpiry, setEditExpiry] = useState<Expiry | 'keep'>('keep')
@@ -34,17 +34,21 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   const [deleteError, setDeleteError] = useState('')
   const titleInput = useRef<HTMLInputElement>(null)
   const shareChannel = useRef<BroadcastChannel>(null)
+  const created = receipt && !receipt.expired ? receipt.share : null
   const refresh = () => setVersion((previous) => previous + 1)
   const copyLink = (share: OwnedShare) => copy(share.url, 'Share link copied')
   const refreshReceipt = useEffectEvent(async (signal: AbortSignal) => {
-    if (!created) return
-    const { id } = created
+    if (!receipt) return
+    const { id } = receipt.share
     try {
       const share = await getOwnedShare(ownerId, id, signal)
-      if (!signal.aborted) setCreated((current) => current?.id === id ? share : current)
+      if (!signal.aborted) setReceipt((current) => current?.share.id === id ? {
+        share,
+        expired: current.expired && share.expiresAt === current.share.expiresAt,
+      } : current)
     } catch (error) {
       if (!signal.aborted && error instanceof ApiError && error.code === 'share_not_found') {
-        setCreated((current) => current?.id === id ? null : current)
+        setReceipt((current) => current?.share.id === id ? null : current)
       }
     }
   })
@@ -79,7 +83,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
   useEffect(() => {
     if (created?.expiresInMs == null) return
     return scheduleExpiry(created.expiresInMs, () => {
-      setCreated((current) => current === created ? null : current)
+      setReceipt((current) => current?.share === created ? { share: created, expired: true } : current)
     })
   }, [created])
 
@@ -116,7 +120,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
     setDeleteError('')
     try {
       await deleteShare(ownerId, pendingDelete.id)
-      setCreated((current) => current?.id === pendingDelete.id ? null : current)
+      setReceipt((current) => current?.share.id === pendingDelete.id ? null : current)
       shareChannel.current?.postMessage(null)
       refresh()
       setPendingDelete(null)
@@ -138,8 +142,8 @@ export function Workspace({ ownerId, limits, copy, notify }: {
         ownerId={ownerId}
         limits={limits}
         created={created}
-        onCreate={(share) => { setCreated(share); shareChannel.current?.postMessage(null); refresh() }}
-        onNewShare={() => setCreated(null)}
+        onCreate={(share) => { setReceipt({ share, expired: false }); shareChannel.current?.postMessage(null); refresh() }}
+        onNewShare={() => setReceipt(null)}
         copyLink={copyLink}
       />
       <ShareList

@@ -743,3 +743,39 @@ test('a late edit response cannot restore an older receipt expiry', async ({ pag
     releaseFirst()
   }
 })
+
+test('a delayed expiry extension restores the ready receipt', async ({ page, context }) => {
+  await page.clock.install()
+  await signIn(page, 'carol')
+  const editor = await context.newPage()
+  await editor.goto('/')
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Share name (optional)').fill('Receipt with a deadline')
+  await page.getByLabel('Text or code').fill('keep the same link')
+  await page.getByRole('combobox', { name: 'Link expires' }).click()
+  await page.getByRole('option', { name: 'Expires in 1 hour' }).click()
+  await page.getByRole('button', { name: 'Create link' }).click()
+  const url = await shareLink(page)
+
+  let fetched = false
+  let release!: () => void
+  const allowed = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/shares/*', async (route) => {
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    fetched = true
+    await allowed
+    await route.fulfill({ response })
+  })
+  try {
+    await editShare(editor, 'Receipt with a deadline', 'Extended receipt', 'Never')
+    await expect.poll(() => fetched).toBe(true)
+    await page.clock.fastForward(60 * 60_000 + 1000)
+    await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
+    release()
+    await expect(page.locator('.receipt-heading p')).toHaveText('Extended receipt')
+    await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
+  } finally {
+    release()
+  }
+})

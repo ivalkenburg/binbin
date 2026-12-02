@@ -171,20 +171,23 @@ describe('formatting and path helpers', () => {
       [dirEntry('/kit/empty', []), fileEntry('/kit/b.txt', fileB)],
       [],
     ])
+    const plainFile = new File(['plain'], 'plain.txt')
     const transfer = {
-      items: [{ kind: 'file', webkitGetAsEntry: () => root }],
-      files: [],
+      items: [{ kind: 'file', webkitGetAsEntry: () => root }, { kind: 'file', getAsFile: () => plainFile }],
+      files: [plainFile],
     } as unknown as DataTransfer
     expect(await droppedEntries(transfer, 10)).toEqual([
       { path: 'kit' },
       { path: 'kit/a.txt', blob: fileA },
       { path: 'kit/empty' },
       { path: 'kit/b.txt', blob: fileB },
+      { path: 'plain.txt', blob: plainFile },
     ])
     await expect(droppedEntries(transfer, 2)).rejects.toThrow('Choose up to 2 files and folders per share.')
+    await expect(droppedEntries(transfer, 4)).rejects.toThrow('Choose up to 4 files and folders per share.')
 
     const fallbackTransfer = {
-      items: [{ kind: 'file', webkitGetAsEntry: () => null }],
+      items: [],
       files: [fileA],
     } as unknown as DataTransfer
     expect(await droppedEntries(fallbackTransfer, 10)).toEqual([

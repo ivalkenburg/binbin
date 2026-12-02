@@ -167,7 +167,11 @@ export function downloadBlob(blob: Blob, name: string) {
 
 export function filesToEntries(files: FileList | File[], limit: number): DraftEntry[] {
   if (files.length > limit) throw new Error(`Choose up to ${limit} files and folders per share.`)
-  return Array.from(files, (file) => ({ path: file.webkitRelativePath || file.name, blob: file }))
+  return Array.from(files, fileToEntry)
+}
+
+function fileToEntry(file: File): DraftEntry {
+  return { path: file.webkitRelativePath || file.name, blob: file }
 }
 
 async function readEntry(entry: FileSystemEntry, entries: DraftEntry[], limit: number) {
@@ -195,11 +199,17 @@ async function readEntry(entry: FileSystemEntry, entries: DraftEntry[], limit: n
 export async function droppedEntries(transfer: DataTransfer, limit: number): Promise<DraftEntry[]> {
   const roots = Array.from(transfer.items)
     .filter((item) => item.kind === 'file')
-    .map((item) => item.webkitGetAsEntry?.())
-  if (!roots.length || roots.some((root) => !root)) return filesToEntries(transfer.files, limit)
+    .map((item) => item.webkitGetAsEntry?.() ?? item.getAsFile())
+    .filter((root) => root !== null)
+  if (!roots.length) return filesToEntries(transfer.files, limit)
   const entries: DraftEntry[] = []
   for (const root of roots) {
-    if (root) await readEntry(root, entries, limit)
+    if ('fullPath' in root) {
+      await readEntry(root, entries, limit)
+    } else {
+      if (entries.length >= limit) throw new Error(`Choose up to ${limit} files and folders per share.`)
+      entries.push(fileToEntry(root))
+    }
   }
   return entries
 }

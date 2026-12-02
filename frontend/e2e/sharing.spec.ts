@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, test, type Page, type TestInfo } from '@playwright/test'
+import { expect, test, type Page, type Response, type TestInfo } from '@playwright/test'
 import type { OwnedShare } from '../src/lib/shares'
 
 async function signIn(page: Page, name = 'alice') {
@@ -637,10 +637,12 @@ test('renames a file share and opens its files inline or as downloads', async ({
   const titleInput = page.getByLabel('Share name (optional)')
   await expect(titleInput).toBeVisible()
 
+  const sampleVideo = await readFile(new URL('./fixtures/sample.webm', import.meta.url))
   await titleInput.fill('Initial file share')
   await page.getByLabel('Select files').setInputFiles([
     { name: 'hello.txt', mimeType: 'text/plain', buffer: Buffer.from('hello inline') },
     { name: 'sandboxed.html', mimeType: 'text/html', buffer: Buffer.from('<!doctype html><p>safe body</p><script>window.scriptRan = true</script>') },
+    { name: 'sample.webm', mimeType: 'video/webm', buffer: sampleVideo },
   ])
   await page.getByRole('button', { name: 'Create link' }).click()
   const url = await shareLink(page)
@@ -691,6 +693,74 @@ test('renames a file share and opens its files inline or as downloads', async ({
     await expect(htmlTab.locator('body')).toContainText('safe body')
     expect(await htmlTab.evaluate(() => Object.hasOwn(window, 'scriptRan'))).toBe(false)
     await htmlTab.close()
+
+    // Clicking video filename opens inline, uses byte-range responses, and seeks without CORS errors
+    const videoLink = reader.getByRole('link', { name: 'sample.webm', exact: true })
+    const videoHref = await videoLink.getAttribute('href')
+    expect(videoHref).toBeTruthy()
+    const videoPath = new URL(videoHref!, reader.url()).pathname
+    const videoResponses: {
+      status: number
+      contentType?: string
+      acceptRanges?: string
+      contentRange?: string
+      csp?: string
+    }[] = []
+    const videoErrors: string[] = []
+    const onResponse = (response: Response) => {
+      if (new URL(response.url()).pathname === videoPath) {
+        videoResponses.push({
+          status: response.status(),
+          contentType: response.headers()['content-type'],
+          acceptRanges: response.headers()['accept-ranges'],
+          contentRange: response.headers()['content-range'],
+          csp: response.headers()['content-security-policy'],
+        })
+      }
+    }
+    const onPage = (popup: Page) => {
+      popup.on('console', (message) => {
+        if (message.type() === 'error') videoErrors.push(message.text())
+      })
+      popup.on('pageerror', (error) => {
+        videoErrors.push(error.message)
+      })
+    }
+    recipient.on('response', onResponse)
+    recipient.on('page', onPage)
+    let videoTab: Page | undefined
+    try {
+      const videoPopupPromise = recipient.waitForEvent('page')
+      await videoLink.click()
+      videoTab = await videoPopupPromise
+      const video = videoTab.locator('video')
+      await expect(video).toBeVisible()
+      await expect.poll(async () => video.evaluate((el: HTMLVideoElement) => (
+        el.readyState >= 1 && el.seekable.length > 0 && el.seekable.end(0) >= 4.5
+      ))).toBe(true)
+      await video.evaluate((el: HTMLVideoElement) => {
+        el.pause()
+        el.currentTime = 4
+      })
+      await expect.poll(async () => video.evaluate((el: HTMLVideoElement) => (
+        !el.seeking && el.readyState >= 2 && el.currentTime >= 3.5 && el.error === null
+      ))).toBe(true)
+      expect(videoResponses.length).toBeGreaterThan(0)
+      expect(videoResponses.every((r) => (
+        r.status < 400
+        && r.contentType === 'video/webm'
+        && r.acceptRanges === 'bytes'
+        && Boolean(r.csp && !r.csp.startsWith('sandbox;') && r.csp.includes("media-src 'self'"))
+      ))).toBe(true)
+      expect(videoResponses.some((r) => (
+        r.status === 206 && Boolean(r.contentRange && /^bytes \d+-\d+\/\d+$/.test(r.contentRange))
+      ))).toBe(true)
+      expect(videoErrors).toEqual([])
+    } finally {
+      recipient.off('response', onResponse)
+      recipient.off('page', onPage)
+      await videoTab?.close()
+    }
 
     // Clicking the download button forces a download
     const downloadPromise = reader.waitForEvent('download')

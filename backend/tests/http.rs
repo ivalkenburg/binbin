@@ -2256,7 +2256,7 @@ async fn request_logs_use_route_templates_and_skip_health_and_assets() {
 async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
     let fixture = Fixture::new().await;
     let owner = fixture.user("owner").await;
-    let files: [(&str, &[u8], &str); 7] = [
+    let files: [(&str, &[u8], &str); 9] = [
         (
             "page.html",
             b"<!doctype html><p>Hello</p>",
@@ -2264,6 +2264,8 @@ async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
         ),
         ("icon.svg", b"<svg></svg>", "image/svg+xml"),
         ("doc.pdf", b"%PDF-1.4", "application/pdf"),
+        ("clip.mp4", b"\x00\x00\x00\x18ftypmp42", "video/mp4"),
+        ("sound.mp3", b"ID3\x03\x00", "audio/mpeg"),
         ("note.txt", b"hello", "text/plain; charset=utf-8"),
         ("app.ts", b"export {}", "text/plain; charset=utf-8"),
         ("Dockerfile", b"FROM scratch", "text/plain; charset=utf-8"),
@@ -2309,6 +2311,7 @@ async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
         let headers = response.headers();
         assert_eq!(response.status(), StatusCode::OK, "{name}");
         assert_eq!(headers[header::CONTENT_TYPE], mime, "{name}");
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes", "{name}");
         assert_eq!(
             headers[header::CONTENT_LENGTH],
             body.len().to_string(),
@@ -2326,6 +2329,14 @@ async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
             if mime == "application/pdf" {
                 assert!(!csp.starts_with("sandbox;"));
                 assert!(csp.contains("object-src 'self'"));
+            } else if mime.starts_with("video/") || mime.starts_with("audio/") {
+                assert!(!csp.starts_with("sandbox;"));
+                assert!(csp.contains("default-src 'none'"));
+                assert!(csp.contains("media-src 'self'"));
+                assert!(csp.contains("object-src 'none'"));
+                assert!(csp.contains("frame-ancestors 'none'"));
+                assert!(csp.contains("base-uri 'none'"));
+                assert!(csp.contains("form-action 'none'"));
             } else {
                 assert!(csp.starts_with("sandbox;"));
                 assert!(csp.contains("default-src 'none'"));
@@ -2342,6 +2353,7 @@ async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
         .get(&format!("{}?download=1", file_url("page.html")), None)
         .await;
     assert_eq!(forced.status(), StatusCode::OK);
+    assert_eq!(forced.headers()[header::ACCEPT_RANGES], "bytes");
     assert_eq!(
         forced.headers()[header::CONTENT_TYPE],
         "application/octet-stream"
@@ -2356,6 +2368,368 @@ async fn file_previews_preserve_bytes_and_apply_content_specific_headers() {
         to_bytes(forced.into_body(), 4096).await.unwrap(),
         files[0].1
     );
+}
+
+#[tokio::test]
+async fn file_downloads_support_byte_ranges() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let payload: Vec<u8> = (0..100u8).collect();
+    let audio_payload: Vec<u8> = (0..64u8).map(|i| i.wrapping_mul(3)).collect();
+    let share = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(
+                    json!({
+                        "title": "Range bundle",
+                        "entries": [
+                            {"path": "clip.mp4", "kind": "file", "part": "file-0", "size": payload.len()},
+                            {"path": "sound.mp3", "kind": "file", "part": "file-1", "size": audio_payload.len()},
+                            {"path": "empty.bin", "kind": "file", "part": "file-2", "size": 0}
+                        ]
+                    }),
+                    &[
+                        ("file-0", payload.as_slice()),
+                        ("file-1", audio_payload.as_slice()),
+                        ("file-2", b""),
+                    ],
+                )),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let public = public_path(&share);
+    let meta = json_body(fixture.get(&public, None).await, StatusCode::OK).await;
+    let entries = meta["entries"].as_array().unwrap();
+    let file_url = |name: &str| {
+        let id = entries.iter().find(|item| item["path"] == name).unwrap()["id"]
+            .as_str()
+            .unwrap();
+        format!("{public}/files/{id}")
+    };
+    let clip = file_url("clip.mp4");
+    let sound = file_url("sound.mp3");
+    let empty = file_url("empty.bin");
+
+    // HEAD ignores satisfiable and unsatisfiable Range headers and advertises full Content-Length.
+    for (url, range, expected_len) in [
+        (&clip, "bytes=10-19", "100"),
+        (&clip, "bytes=100-", "100"),
+        (&empty, "bytes=0-0", "0"),
+    ] {
+        let head = fixture
+            .request(
+                request("HEAD", url, None)
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(head.status(), StatusCode::OK, "{url} {range}");
+        assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(head.headers()[header::CONTENT_LENGTH], expected_len);
+        assert!(head.headers().get(header::CONTENT_RANGE).is_none());
+        assert!(to_bytes(head.into_body(), 16).await.unwrap().is_empty());
+    }
+
+    // Satisfiable byte ranges return 206 Partial Content with matching slices and security headers.
+    for (range, expected_cr, slice) in [
+        ("bytes=0-", "bytes 0-99/100", &payload[0..100]),
+        ("bytes=0-0", "bytes 0-0/100", &payload[0..1]),
+        ("bytes=20-39", "bytes 20-39/100", &payload[20..40]),
+        ("bytes=80-999", "bytes 80-99/100", &payload[80..100]),
+        ("bytes=-15", "bytes 85-99/100", &payload[85..100]),
+        ("bytes=-500", "bytes 0-99/100", &payload[0..100]),
+    ] {
+        let response = fixture
+            .request(
+                request("GET", &clip, None)
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        let headers = response.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+        assert!(
+            headers[header::CONTENT_DISPOSITION]
+                .to_str()
+                .unwrap()
+                .starts_with("inline;")
+        );
+        assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(headers[header::CONTENT_RANGE], expected_cr);
+        assert_eq!(headers[header::CONTENT_LENGTH], slice.len().to_string());
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        let csp = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(!csp.starts_with("sandbox;"));
+        assert!(csp.contains("media-src 'self'"));
+        assert_eq!(
+            to_bytes(response.into_body(), 256).await.unwrap().as_ref(),
+            slice,
+            "{range}"
+        );
+    }
+
+    // Audio previews also serve 206 Partial Content with the non-sandboxed media CSP.
+    let audio_range = fixture
+        .request(
+            request("GET", &sound, None)
+                .header(header::RANGE, "bytes=16-47")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(audio_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(audio_range.headers()[header::CONTENT_TYPE], "audio/mpeg");
+    assert_eq!(
+        audio_range.headers()[header::CONTENT_RANGE],
+        "bytes 16-47/64"
+    );
+    assert!(
+        !audio_range.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .starts_with("sandbox;")
+    );
+    assert_eq!(
+        to_bytes(audio_range.into_body(), 256)
+            .await
+            .unwrap()
+            .as_ref(),
+        &audio_payload[16..48]
+    );
+
+    // Forced download also supports partial ranges.
+    let download_range = fixture
+        .request(
+            request("GET", &format!("{clip}?download=1"), None)
+                .header(header::RANGE, "bytes=10-19")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(download_range.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        download_range.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert!(
+        download_range.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    assert_eq!(
+        download_range.headers()[header::CONTENT_RANGE],
+        "bytes 10-19/100"
+    );
+    assert_eq!(
+        to_bytes(download_range.into_body(), 256)
+            .await
+            .unwrap()
+            .as_ref(),
+        &payload[10..20]
+    );
+
+    // Unsatisfiable ranges return 416 with Content-Range, security headers, and JSON error intact.
+    for range in ["bytes=100-", "bytes=100-120", "bytes=-0"] {
+        let response = fixture
+            .request(
+                request("GET", &clip, None)
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(
+            response.headers()[header::CONTENT_RANGE],
+            "bytes */100",
+            "{range}"
+        );
+        assert_eq!(
+            response.headers()[header::ACCEPT_RANGES],
+            "bytes",
+            "{range}"
+        );
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        let body = json_body(response, StatusCode::RANGE_NOT_SATISFIABLE).await;
+        assert_eq!(body["code"], "range_not_satisfiable");
+    }
+
+    // Invalid, multi-range, unknown-unit, or If-Range requests fall back to 200 OK.
+    for range in ["bytes=50-10", "bytes=0-5, 10-15", "items=0-5", "bytes=-"] {
+        let response = fixture
+            .request(
+                request("GET", &clip, None)
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{range}");
+        assert!(response.headers().get(header::CONTENT_RANGE).is_none());
+        assert_eq!(
+            to_bytes(response.into_body(), 256).await.unwrap().as_ref(),
+            payload.as_slice(),
+            "{range}"
+        );
+    }
+    let if_range = fixture
+        .request(
+            request("GET", &clip, None)
+                .header(header::RANGE, "bytes=0-9")
+                .header(header::IF_RANGE, "\"v1\"")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(if_range.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(if_range.into_body(), 256).await.unwrap().as_ref(),
+        payload.as_slice()
+    );
+
+    // Empty files return 200 without Range and 416 with bytes */0 for any valid range.
+    let empty_ok = fixture.get(&empty, None).await;
+    assert_eq!(empty_ok.status(), StatusCode::OK);
+    assert_eq!(empty_ok.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(empty_ok.headers()[header::CONTENT_LENGTH], "0");
+    assert!(to_bytes(empty_ok.into_body(), 16).await.unwrap().is_empty());
+
+    let empty_range = fixture
+        .request(
+            request("GET", &empty, None)
+                .header(header::RANGE, "bytes=0-0")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(empty_range.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(empty_range.headers()[header::CONTENT_RANGE], "bytes */0");
+    assert_eq!(empty_range.headers()[header::CACHE_CONTROL], "no-store");
+    let body = json_body(empty_range, StatusCode::RANGE_NOT_SATISFIABLE).await;
+    assert_eq!(body["code"], "range_not_satisfiable");
+}
+
+#[tokio::test]
+async fn multi_chunk_byte_ranges_stream_across_chunks_and_manage_read_guards() {
+    let fixture = Fixture::with_limits(256 * 1024, 12).await;
+    let owner = fixture.user("owner").await;
+    let payload: Vec<u8> = (0..(192 * 1024))
+        .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let share = json_body(
+        fixture
+            .request(upload_request(
+                &owner,
+                &retry_key(),
+                Body::from(multipart(
+                    draft("movie.webm", payload.len()),
+                    &[("file-0", payload.as_slice())],
+                )),
+            ))
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = share["id"].as_str().unwrap();
+    let object = fixture.dir.path().join("objects").join(id);
+    let public = public_path(&share);
+    let meta = json_body(fixture.get(&public, None).await, StatusCode::OK).await;
+    let entry_id = meta["entries"][0]["id"].as_str().unwrap();
+    let movie = format!("{public}/files/{entry_id}");
+
+    // Mid-file, open-ended, and suffix ranges that cross the 64 KiB reader chunk size.
+    for (range, expected_cr, slice) in [
+        (
+            "bytes=70000-150000",
+            "bytes 70000-150000/196608",
+            &payload[70_000..=150_000],
+        ),
+        (
+            "bytes=140000-",
+            "bytes 140000-196607/196608",
+            &payload[140_000..],
+        ),
+        (
+            "bytes=-70000",
+            "bytes 126608-196607/196608",
+            &payload[126_608..],
+        ),
+    ] {
+        let response = fixture
+            .request(
+                request("GET", &movie, None)
+                    .header(header::RANGE, range)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], expected_cr);
+        assert_eq!(
+            response.headers()[header::CONTENT_LENGTH],
+            slice.len().to_string()
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), 256 * 1024)
+                .await
+                .unwrap()
+                .as_ref(),
+            slice,
+            "{range}"
+        );
+    }
+
+    // Hold a 206 stream open across share deletion, and also verify a 416 does not leak a guard.
+    let partial = fixture
+        .request(
+            request("GET", &movie, None)
+                .header(header::RANGE, "bytes=70000-150000")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    let rejected = fixture
+        .request(
+            request("GET", &movie, None)
+                .header(header::RANGE, "bytes=999999-")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(rejected.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let deleted = fixture
+        .json(
+            "DELETE",
+            &format!("/api/shares/{id}"),
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    force_cleanup(&fixture).await;
+    assert!(object.exists());
+
+    // Consuming the 206 stream releases the read guard even if the 416 response is still alive.
+    let streamed = to_bytes(partial.into_body(), 256 * 1024).await.unwrap();
+    assert_eq!(streamed.as_ref(), &payload[70_000..=150_000]);
+    force_cleanup(&fixture).await;
+    assert!(!object.exists());
+    drop(rejected);
 }
 
 #[tokio::test]

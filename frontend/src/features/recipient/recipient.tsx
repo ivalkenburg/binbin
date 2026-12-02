@@ -32,37 +32,25 @@ function buildTree(entries: ShareEntry[]) {
   return root
 }
 
-function FileTree({ folder, depth, open, onToggle, token }: {
+type TreeProps = {
   folder: FolderNode
   token: string
   depth: number
-  open: Set<string>
-  onToggle: (path: string) => void
-}) {
+  expansion: Map<string, boolean>
+}
+
+function FileTree({ folder, depth, expansion, token }: TreeProps) {
   const sorted = useMemo(() => Array.from(folder.children.values()).sort((a, b) => {
     const aFile = 'file' in a
     const bFile = 'file' in b
     return Number(aFile) - Number(bFile) || filenameOrder.compare(a.name, b.name)
   }), [folder.children])
+  const spacing = { '--tree-depth': Math.min(depth, 9) } as CSSProperties
   return (
     <ul className="file-tree">
       {sorted.map((node) => {
-        const spacing = { '--tree-depth': Math.min(depth, 9) } as CSSProperties
         if ('children' in node) {
-          const expanded = open.has(node.path)
-          const Icon = expanded ? FolderOpen : Folder
-          return (
-            <li key={node.path}>
-              <button type="button" className="tree-row folder-row" style={spacing} aria-expanded={expanded} onClick={() => onToggle(node.path)}>
-                <ChevronRight className="tree-chevron" size={15} aria-hidden="true" />
-                <Icon className="folder-icon" size={17} aria-hidden="true" />
-                <span title={node.path}>{node.name}</span>
-              </button>
-              {expanded && (node.children.size > 0
-                ? <FileTree folder={node} depth={depth + 1} open={open} onToggle={onToggle} token={token} />
-                : <div className="tree-row tree-empty" style={spacing}>Empty folder</div>)}
-            </li>
-          )
+          return <FolderRow key={node.path} folder={node} depth={depth} expansion={expansion} token={token} />
         }
         return (
           <li key={node.path} className="tree-row file-row" style={spacing}>
@@ -78,6 +66,28 @@ function FileTree({ folder, depth, open, onToggle, token }: {
         )
       })}
     </ul>
+  )
+}
+
+function FolderRow({ folder, depth, expansion, token }: TreeProps) {
+  const [expanded, setExpanded] = useState(() => expansion.get(folder.path) ?? depth === 0)
+  const spacing = { '--tree-depth': Math.min(depth, 9) } as CSSProperties
+  const Icon = expanded ? FolderOpen : Folder
+  function toggle() {
+    expansion.set(folder.path, !expanded)
+    setExpanded(!expanded)
+  }
+  return (
+    <li>
+      <button type="button" className="tree-row folder-row" style={spacing} aria-expanded={expanded} onClick={toggle}>
+        <ChevronRight className="tree-chevron" size={15} aria-hidden="true" />
+        <Icon className="folder-icon" size={17} aria-hidden="true" />
+        <span title={folder.path}>{folder.name}</span>
+      </button>
+      {expanded && (folder.children.size > 0
+        ? <FileTree folder={folder} depth={depth + 1} expansion={expansion} token={token} />
+        : <div className="tree-row tree-empty" style={spacing}>Empty folder</div>)}
+    </li>
   )
 }
 
@@ -105,19 +115,9 @@ export function Recipient({ share, loading, copy, token }: {
 
 function SharedFiles({ share, token }: { share: FileShare; token: string }) {
   const root = useMemo(() => buildTree(share.entries), [share.entries])
-  const initiallyOpen = () => new Set(Array.from(root.children.values()).flatMap((node) =>
-    'children' in node ? [node.path] : [],
-  ))
-  const [open, setOpen] = useState(initiallyOpen)
+  // Keep nested expansion choices when an ancestor collapses and unmounts its children.
+  const [expansion] = useState(() => new Map<string, boolean>())
   const Icon = share.hasFolders ? Folder : File
-  function toggle(path: string) {
-    setOpen((previous) => {
-      const next = new Set(previous)
-      if (next.has(path)) next.delete(path)
-      else next.add(path)
-      return next
-    })
-  }
   return (
     <main id="main-content" className="page-frame recipient-content">
       <div className="recipient-heading">
@@ -132,7 +132,7 @@ function SharedFiles({ share, token }: { share: FileShare; token: string }) {
       </div>
       <section className="surface recipient-panel" aria-label="Shared files">
         <div className="recipient-panel-bar"><h2>Files</h2></div>
-        <FileTree folder={root} depth={0} open={open} onToggle={toggle} token={token} />
+        <FileTree folder={root} depth={0} expansion={expansion} token={token} />
       </section>
       {share.hasFolders && <p className="download-note">The ZIP keeps the original folder structure.</p>}
     </main>

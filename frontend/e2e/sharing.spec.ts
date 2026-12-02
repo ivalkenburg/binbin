@@ -212,6 +212,8 @@ for (const layout of ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-d
     const progress = page.getByRole('progressbar', { name: 'File upload progress' })
     await expect.poll(async () => Number(await progress.getAttribute('aria-valuenow'))).toBeGreaterThan(2)
     expect(Number(await progress.getAttribute('aria-valuenow'))).toBeLessThan(100)
+    const transferDetails = page.locator('.transfer-heading > div > span')
+    await expect(transferDetails).toHaveText(/· \d+% · [\d.,]+ (?:B|KiB|MiB|GiB|TiB)\/s$/)
     await expect(page.getByRole('button', { name: 'Choose files' })).toBeDisabled()
     await expect(page.getByRole('heading', { name: /Active shares/ })).toBeVisible()
     await expect.poll(async () => {
@@ -260,6 +262,7 @@ for (const layout of ['desktop-light', 'desktop-dark', 'mobile-light', 'mobile-d
     await page.keyboard.press('Enter')
     await expect(page.locator('.transfer-heading strong')).toHaveText('Saving share…')
     await expect(progress).toHaveAttribute('aria-valuenow', '100')
+    await expect(transferDetails).toHaveText(/ sent$/)
     await capture(page, 'saving', testInfo)
     const url = await shareLink(page)
     expect(keys).toHaveLength(2)

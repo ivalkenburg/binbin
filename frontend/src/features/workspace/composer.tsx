@@ -305,7 +305,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
           return
         }
       }
-      setTransfer({ phase: 'uploading', loaded: 0, total: selectedBytes, percent: 0 })
+      setTransfer({ phase: 'uploading', loaded: 0, total: selectedBytes, percent: 0, bytesPerSecond: null })
       const upload = sendFiles(ownerId, key, fileTitle, expiry, entries, setTransfer)
       cancelUpload.current = upload.cancel
       if (action === 'retry') requestAnimationFrame(() => cancelButton.current?.focus())
@@ -499,7 +499,10 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
                   {interruption ? (
                     <span>Your files are still selected.</span>
                   ) : transfer?.phase === 'uploading' ? (
-                    <span>{formatSize(transfer.loaded)} of {formatSize(transfer.total)} · {transfer.percent}%</span>
+                    <span>
+                      {formatSize(transfer.loaded)} of {formatSize(transfer.total)} · {transfer.percent}%
+                      {transfer.bytesPerSecond !== null && ` · ${formatSize(Math.round(transfer.bytesPerSecond))}/s`}
+                    </span>
                   ) : transfer?.phase === 'saving' ? <span>{formatSize(transfer.loaded)} sent</span> : null}
                 </div>
                 {transfer?.phase === 'uploading' && (

@@ -1,7 +1,12 @@
 import { ApiError, IDEMPOTENCY_HEADER, OWNER_HEADER, discardUpload, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
 import { byteCount, type DraftEntry, type Expiry, type OwnedShare } from '@/lib/shares'
 
-export type Transfer = { phase: 'uploading' | 'saving'; loaded: number; total: number; percent: number }
+export type Transfer = { loaded: number; total: number; percent: number } & (
+  | { phase: 'uploading'; bytesPerSecond: number | null }
+  | { phase: 'saving' }
+)
+
+const SPEED_SAMPLE_MS = 500
 
 export function newRetryKey(time: number) {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -33,11 +38,21 @@ export function sendFiles(ownerId: string, key: string, title: string, expiresIn
 
   const xhr = new XMLHttpRequest()
   const estimate = byteCount(entries)
+  let sample: { loaded: number; time: number } | undefined
+  let bytesPerSecond: number | null = null
   const outcome = new Promise<OwnedShare>((resolve, reject) => {
     xhr.upload.addEventListener('progress', (event) => {
+      const time = performance.now()
+      if (!sample) {
+        sample = { loaded: event.loaded, time }
+      } else if (time - sample.time >= SPEED_SAMPLE_MS) {
+        const rate = (event.loaded - sample.loaded) * 1000 / (time - sample.time)
+        bytesPerSecond = bytesPerSecond === null ? rate : (bytesPerSecond + rate) / 2
+        sample = { loaded: event.loaded, time }
+      }
       const total = event.lengthComputable ? event.total : Math.max(event.loaded, estimate)
       const percent = total ? Math.min(99, Math.floor(event.loaded / total * 100)) : 0
-      onTransfer({ phase: 'uploading', loaded: event.loaded, total, percent })
+      onTransfer({ phase: 'uploading', loaded: event.loaded, total, percent, bytesPerSecond })
     })
     xhr.upload.addEventListener('load', (event) => {
       onTransfer({ phase: 'saving', loaded: event.loaded, total: event.loaded, percent: 100 })

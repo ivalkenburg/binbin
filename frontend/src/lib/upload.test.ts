@@ -156,7 +156,8 @@ describe('upload reconciliation and discard validation', () => {
 })
 
 describe('sendFiles', () => {
-  it('builds manifest and file parts, reports progress, and handles abort/timeout', async () => {
+  it('builds manifest and file parts, reports progress and smoothed speed, and handles abort/timeout', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
     const instances: FakeXHR[] = []
     class FakeXHR {
       upload = new EventTarget()
@@ -201,16 +202,28 @@ describe('sendFiles', () => {
     })
     expect(xhr.body?.get('file-1')).toBeInstanceOf(Blob)
 
-    xhr.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded: 5, total: 10 }))
-    xhr.upload.dispatchEvent(Object.assign(new Event('load'), { loaded: 10 }))
+    const report = (loaded: number) => {
+      xhr.upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: true, loaded, total: 40 }))
+    }
+    report(5)
+    vi.advanceTimersByTime(250)
+    report(7)
+    vi.advanceTimersByTime(250)
+    report(10)
+    vi.advanceTimersByTime(500)
+    report(25)
+    xhr.upload.dispatchEvent(Object.assign(new Event('load'), { loaded: 40 }))
     xhr.status = 201
     xhr.response = validShare
     xhr.dispatch('load')
 
     await expect(first.outcome).resolves.toEqual(validShare)
     expect(transfers).toEqual([
-      { phase: 'uploading', loaded: 5, total: 10, percent: 50 },
-      { phase: 'saving', loaded: 10, total: 10, percent: 100 },
+      { phase: 'uploading', loaded: 5, total: 40, percent: 12, bytesPerSecond: null },
+      { phase: 'uploading', loaded: 7, total: 40, percent: 17, bytesPerSecond: null },
+      { phase: 'uploading', loaded: 10, total: 40, percent: 25, bytesPerSecond: 10 },
+      { phase: 'uploading', loaded: 25, total: 40, percent: 62, bytesPerSecond: 20 },
+      { phase: 'saving', loaded: 40, total: 40, percent: 100 },
     ])
 
     const canceled = sendFiles('owner-1', 'key-2', '', 'never', [{ path: 'a.txt', blob: new Blob(['x']) }], () => {})
@@ -224,7 +237,7 @@ describe('sendFiles', () => {
     const estimated: Transfer[] = []
     const malformed = sendFiles('owner-1', 'key-4', '', 'never', [{ path: 'a.txt', blob: new Blob(['hello']) }], (t) => estimated.push(t))
     instances[3].upload.dispatchEvent(Object.assign(new Event('progress'), { lengthComputable: false, loaded: 2, total: 0 }))
-    expect(estimated).toEqual([{ phase: 'uploading', loaded: 2, total: 5, percent: 40 }])
+    expect(estimated).toEqual([{ phase: 'uploading', loaded: 2, total: 5, percent: 40, bytesPerSecond: null }])
     instances[3].status = 201
     instances[3].response = { kind: 'paste' }
     instances[3].dispatch('load')

@@ -232,17 +232,11 @@ async fn upload(
 
     let mut share = Share::new(String::new(), "files", &owner);
     let guard = state.storage.write_guard(&share.id).await;
-    let mut attempt = Attempt {
-        id: share.id.clone(),
-        db: state.db.clone(),
-        guard: Some(guard),
-    };
     // Take the writer lock before checking expiry. Maintenance can delete a
     // revoked retry record as soon as its window closes.
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let now = db::now();
     if !key_is_current(time, now) {
-        attempt.guard.take();
         return status_response(Status::Expired);
     }
     let claimed = sqlx::query(
@@ -253,7 +247,7 @@ async fn upload(
     ).bind(&key).bind(time).bind(now).bind(&share.id).bind(&owner.id).execute(&mut *tx).await?;
     tx.commit().await?;
     if claimed.rows_affected() == 0 {
-        attempt.guard.take();
+        drop(guard);
         if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
             .bind(&owner.id)
             .fetch_one(&state.db)
@@ -263,6 +257,11 @@ async fn upload(
         }
         return status_response(status(&state, &owner, &key).await?);
     }
+    let mut attempt = Attempt {
+        id: share.id.clone(),
+        db: state.db.clone(),
+        guard: Some(guard),
+    };
 
     tracing::info!(
         event = "upload.started",

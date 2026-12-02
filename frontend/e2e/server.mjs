@@ -6,8 +6,16 @@ import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const origin = new URL(process.env.BINBIN_E2E_URL ?? 'http://127.0.0.1:4175')
+const buildOutput = execFileSync('cargo', [
+  'build', '--locked', '--manifest-path', '../backend/Cargo.toml', '--bin', 'binbin',
+  '--message-format=json-render-diagnostics',
+], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+const binary = buildOutput.trim().split('\n').map((line) => JSON.parse(line)).find((message) =>
+  message.reason === 'compiler-artifact' && message.target.name === 'binbin' && message.executable,
+)
+if (!binary) throw new Error('Cargo did not report a Binbin executable.')
+const backend = binary.executable
 const dir = mkdtempSync(resolve(tmpdir(), 'binbin-e2e-'))
-const backend = resolve('../backend/target/debug/binbin')
 let child
 
 function cleanup() {
@@ -18,7 +26,6 @@ process.on('exit', cleanup)
 process.on('SIGINT', () => process.exit())
 process.on('SIGTERM', () => process.exit())
 
-execFileSync('cargo', ['build', '--locked', '--manifest-path', '../backend/Cargo.toml'], { stdio: 'inherit' })
 const env = {
   ...process.env,
   BINBIN_DATA_DIR: dir,

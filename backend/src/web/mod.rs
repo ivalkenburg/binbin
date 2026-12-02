@@ -57,6 +57,11 @@ impl AppState {
             storage: Arc::new(storage),
         })
     }
+
+    pub async fn close(&self) {
+        self.open_stats_db.close().await;
+        self.db.close().await;
+    }
 }
 
 pub fn json<T: DeserializeOwned>(

@@ -22,9 +22,9 @@ async fn serve(config: binbin::config::Config) -> anyhow::Result<()> {
     let log_format = config.log_format;
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let app = AppState::new(config).await?;
-    let db = app.db.clone();
+    let shutdown_state = app.clone();
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let worker = tokio::spawn(app.storage.clone().worker(db.clone(), stop_rx));
+    let worker = tokio::spawn(app.storage.clone().worker(app.db.clone(), stop_rx));
     let address = listener.local_addr()?;
     tracing::info!(
         event = "server.start",
@@ -38,7 +38,7 @@ async fn serve(config: binbin::config::Config) -> anyhow::Result<()> {
         .await;
     let _ = stop_tx.send(true);
     let _ = worker.await;
-    db.close().await;
+    shutdown_state.close().await;
     result?;
     tracing::info!(event = "server.stopped", "Binbin stopped");
     Ok(())

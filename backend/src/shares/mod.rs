@@ -362,7 +362,23 @@ pub(crate) fn title(input: &str, fallback: &str) -> Result<String> {
     })
 }
 
-pub fn paste_route(config: &Config) -> axum::routing::MethodRouter<AppState> {
+fn count_lines(text: &str) -> i64 {
+    let lines = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    let mut count = 1i64;
+    let mut prev = 0u8;
+    for byte in lines.bytes() {
+        if byte == b'\r' || (byte == b'\n' && prev != b'\r') {
+            count += 1;
+        }
+        prev = byte;
+    }
+    count
+}
+
+pub fn paste_route(config: &Config) -> MethodRouter<AppState> {
     // JSON can encode one byte as six ASCII bytes (e.g. "\u0000").
     post(create_paste).layer(DefaultBodyLimit::max(config.max_paste_bytes * 6 + 4096))
 }
@@ -414,17 +430,7 @@ async fn create_paste(
         .collect();
     let mut share = Share::new(title(&input, &fallback)?, "paste", &owner);
     share.expires_at = expires_in.from(share.created_at);
-    let lines = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(&text);
-    share.line_count = (lines.bytes().filter(|&b| b == b'\n' || b == b'\r').count()
-        - lines
-            .as_bytes()
-            .windows(2)
-            .filter(|pair| *pair == b"\r\n")
-            .count()
-        + 1) as i64;
+    share.line_count = count_lines(&text);
     let text_bytes = text.len();
     let mut tx = state.db.begin().await?;
     share.insert(&mut tx).await?;
@@ -716,4 +722,26 @@ pub async fn raw(
         body,
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_lines;
+
+    #[test]
+    fn counts_lines_across_newline_styles() {
+        for (sample, expected) in [
+            ("hello", 1),
+            ("hello\n", 1),
+            ("hello\r\n", 1),
+            ("hello\r", 2),
+            ("a\nb\n", 2),
+            ("a\r\nb\rc\n", 3),
+            ("first\n\r", 3),
+            ("a\r\r\nb", 3),
+            ("a\n\nb", 3),
+        ] {
+            assert_eq!(count_lines(sample), expected, "{sample:?}");
+        }
+    }
 }

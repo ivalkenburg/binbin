@@ -332,16 +332,44 @@ impl Reservation {
     // Only release file bytes after they have reached the filesystem. Until
     // sync, its free-space report may still count delayed allocations as free.
     pub fn written(&mut self, bytes: u64) {
-        if bytes == 0 {
+        let released = bytes.min(self.bytes);
+        if released == 0 {
             return;
         }
-        self.bytes -= bytes;
-        *self.accounting.lock().expect("disk reservation") -= bytes;
+        self.bytes -= released;
+        *self.accounting.lock().expect("disk reservation") -= released;
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
         self.written(self.bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reservation_releases_accounted_bytes_and_clamps_over_release() {
+        let accounting = Arc::new(Mutex::new(100));
+        let mut reservation = Reservation {
+            bytes: 60,
+            accounting: accounting.clone(),
+        };
+        reservation.written(25);
+        assert_eq!(*accounting.lock().unwrap(), 75);
+        reservation.written(100);
+        assert_eq!(*accounting.lock().unwrap(), 40);
+        drop(reservation);
+        assert_eq!(*accounting.lock().unwrap(), 40);
+
+        let partial = Reservation {
+            bytes: 40,
+            accounting: accounting.clone(),
+        };
+        drop(partial);
+        assert_eq!(*accounting.lock().unwrap(), 0);
     }
 }

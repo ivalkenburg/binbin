@@ -11,6 +11,10 @@ const validShare = {
   totalBytes: 5,
   lineCount: 0,
   hasFolders: false,
+  expiresAt: null,
+  expiresInMs: null,
+  openCount: 0,
+  lastOpenedAt: null,
   url: 'https://binbin.test/s/token-123',
 }
 

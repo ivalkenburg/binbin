@@ -62,6 +62,19 @@ export type UploadStatus =
   | { state: 'committed'; share: OwnedShare }
   | { state: 'receiving' | 'failed' | 'missing' | 'revoked' | 'expired' }
 
+export function isShareReceipt(value: unknown, kind: OwnedShare['kind']): value is OwnedShare {
+  if (!value || typeof value !== 'object') return false
+  const share = value as Partial<OwnedShare>
+  return share.kind === kind && typeof share.id === 'string' && typeof share.title === 'string'
+    && typeof share.url === 'string' && /^https?:\/\//.test(share.url) && URL.canParse(share.url)
+    && typeof share.createdAt === 'number' && typeof share.fileCount === 'number'
+    && typeof share.totalBytes === 'number' && typeof share.lineCount === 'number'
+    && typeof share.hasFolders === 'boolean' && typeof share.openCount === 'number'
+    && (share.expiresAt === null || typeof share.expiresAt === 'number')
+    && (share.expiresInMs === null || typeof share.expiresInMs === 'number')
+    && (share.lastOpenedAt === null || typeof share.lastOpenedAt === 'number')
+}
+
 export async function loadSession(signal?: AbortSignal): Promise<Session> {
   const { serverTime = Date.now(), ...session } = await request<
     Omit<Session, 'serverNow'> & { serverTime?: number }
@@ -83,10 +96,14 @@ export function listShares(ownerId: string, query: string, kind: string, before:
   if (before) params.set('before', before)
   return request<SharePage>('/shares?' + params, { headers: { [OWNER_HEADER]: ownerId }, signal })
 }
-export function createPaste(ownerId: string, key: string, title: string, text: string, language: Language, expiresIn: Expiry, signal: AbortSignal) {
+export async function createPaste(ownerId: string, key: string, title: string, text: string, language: Language, expiresIn: Expiry, signal: AbortSignal) {
   const options = jsonOptions('POST', { title, text, language, expiresIn }, ownerId)
   options.headers.set(IDEMPOTENCY_HEADER, key)
-  return request<OwnedShare>('/shares/pastes', { ...options, signal })
+  const share = await request<unknown>('/shares/pastes', { ...options, signal })
+  if (!isShareReceipt(share, 'paste')) {
+    throw new ApiError('Could not read the paste confirmation. Try again.', 'paste_confirmation_unreadable', true)
+  }
+  return share
 }
 export const getOwnedShare = (ownerId: string, id: string, signal: AbortSignal) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), { headers: { [OWNER_HEADER]: ownerId }, signal })

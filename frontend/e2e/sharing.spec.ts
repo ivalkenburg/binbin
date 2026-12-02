@@ -315,23 +315,25 @@ test('reconciles an unreadable confirmation after the upload commits', async ({ 
   expect(attempts).toBe(1)
 })
 
-test('recovers the original paste link after losing its creation response', async ({ page }) => {
+for (const failure of ['lost', 'malformed'] as const) test(`recovers the original paste link after a ${failure} creation response`, async ({ page }) => {
   await signIn(page)
   let original = ''
   await page.route('**/api/shares/pastes', async (route) => {
     const response = await route.fetch()
     expect(response.status()).toBe(201)
     original = (await response.json()).url
-    await route.abort()
+    if (failure === 'lost') await route.abort()
+    else await route.fulfill({ status: 201, json: { kind: 'paste' } })
   }, { times: 1 })
 
-  const title = 'Paste with a lost response'
+  const title = `Paste with a ${failure} response`
   await page.getByRole('tab', { name: 'Paste text' }).click()
   await page.getByLabel('Share name (optional)').fill(title)
   await page.getByLabel('Text or code').fill('store these bytes once')
   const create = page.getByRole('button', { name: 'Create link' })
   await create.click()
-  await expect(page.getByRole('alert')).toContainText('Could not reach Binbin')
+  await expect(page.getByRole('alert')).toContainText(failure === 'lost' ? 'Could not reach Binbin' : 'Could not read the paste confirmation')
+  await expect(page.getByLabel('Text or code')).toHaveValue('store these bytes once')
   await create.click()
   expect(await shareLink(page)).toBe(original)
   await expect(page.getByRole('link', { name: title, exact: true })).toHaveCount(1)
@@ -667,7 +669,7 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await signIn(page)
   const lifetime = 5 * 60_000
   const share: OwnedShare = {
-    id: 'expiry-fixture', title: 'Expiring workspace paste', kind: 'paste', url: '/s/expiry-fixture',
+    id: 'expiry-fixture', title: 'Expiring workspace paste', kind: 'paste', url: new URL('/s/expiry-fixture', page.url()).href,
     createdAt, expiresAt: createdAt + lifetime, expiresInMs: lifetime, fileCount: 0, totalBytes: 0, lineCount: 1,
     hasFolders: false, openCount: 0, lastOpenedAt: null,
   }

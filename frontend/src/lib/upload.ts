@@ -1,4 +1,4 @@
-import { ApiError, IDEMPOTENCY_HEADER, OWNER_HEADER, discardUpload, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
+import { ApiError, IDEMPOTENCY_HEADER, OWNER_HEADER, discardUpload, isShareReceipt, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
 import { byteCount, type DraftEntry, type Expiry, type OwnedShare } from '@/lib/shares'
 
 export type Transfer = { loaded: number; total: number; percent: number } & (
@@ -20,13 +20,6 @@ export function newRetryKey(time: number) {
 const unreadableReceipt = () => new ApiError(
   'Could not read the upload confirmation.', 'upload_confirmation_unreadable', true,
 )
-
-function isFileReceipt(value: unknown): value is OwnedShare {
-  if (!value || typeof value !== 'object') return false
-  const share = value as Partial<OwnedShare>
-  return share.kind === 'files' && typeof share.id === 'string' && typeof share.title === 'string'
-    && typeof share.url === 'string' && /^https?:\/\//.test(share.url)
-}
 
 export function sendFiles(ownerId: string, key: string, title: string, expiresIn: Expiry, entries: DraftEntry[], onTransfer: (transfer: Transfer) => void) {
   const body = new FormData()
@@ -59,7 +52,7 @@ export function sendFiles(ownerId: string, key: string, title: string, expiresIn
     })
     xhr.addEventListener('load', () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        if (isFileReceipt(xhr.response)) resolve(xhr.response)
+        if (isShareReceipt(xhr.response, 'files')) resolve(xhr.response)
         else reject(unreadableReceipt())
       } else {
         reject(responseError(xhr.status, xhr.response))
@@ -80,7 +73,7 @@ export function sendFiles(ownerId: string, key: string, title: string, expiresIn
 
 function validateUploadStatus(status: UploadStatus): UploadStatus {
   if (status?.state === 'committed') {
-    if (!isFileReceipt(status.share)) throw unreadableReceipt()
+    if (!isShareReceipt(status.share, 'files')) throw unreadableReceipt()
   } else if (!['receiving', 'failed', 'missing', 'revoked', 'expired'].includes(status?.state)) {
     throw unreadableReceipt()
   }

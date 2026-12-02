@@ -264,22 +264,14 @@ impl Storage {
             std::iter::once(&self.staging).chain((!still_published).then_some(&self.objects))
         {
             let path = root.join(key);
-            let removed = match fs::symlink_metadata(&path).await {
-                Ok(metadata) if metadata.is_dir() => {
-                    fs::remove_dir_all(path).await?;
-                    true
-                }
-                Ok(_) => {
-                    fs::remove_file(path).await?;
-                    true
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            match fs::symlink_metadata(&path).await {
+                Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path).await?,
+                Ok(_) => fs::remove_file(path).await?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
-            };
-            // Persist each deletion before acknowledging the cleanup job.
-            if removed {
-                sync_dir(root).await?;
             }
+            // A previous attempt may have removed the entry before its sync failed.
+            sync_dir(root).await?;
         }
         Ok(())
     }
@@ -350,6 +342,19 @@ impl Drop for Reservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_requires_sync_even_when_the_entry_is_already_absent() {
+        let data = tempfile::tempdir().unwrap();
+        let storage = Storage::open(data.path()).await.unwrap();
+        let key = "0123456789abcdef0123456789abcdef";
+        fs::remove_dir(&storage.staging).await.unwrap();
+        let error = storage.remove(key, false).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+
+        fs::create_dir(&storage.staging).await.unwrap();
+        storage.remove(key, false).await.unwrap();
+    }
 
     #[test]
     fn reservation_releases_accounted_bytes_and_clamps_over_release() {

@@ -364,7 +364,12 @@ pub async fn session(State(state): State<AppState>, user: User) -> Json<serde_js
 }
 
 fn session_info(state: &AppState, id: &str, username: &str) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "userId": id, "username": username, "limits": state.config.limits() }))
+    Json(serde_json::json!({
+        "userId": id,
+        "username": username,
+        "limits": state.config.limits(),
+        "serverTime": db::now(),
+    }))
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode> {

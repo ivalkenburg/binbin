@@ -19,6 +19,7 @@ import { discardUploadStatus, newRetryKey, reconcileUpload, sendFiles, type Tran
 type ComposerProps = {
   ownerId: string
   limits: Limits
+  serverNow: () => number
   created: OwnedShare | null
   onCreate: (share: OwnedShare) => void
   onNewShare: () => void
@@ -40,7 +41,7 @@ function stagedEntries(entries: DraftEntry[]) {
   return entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
 }
 
-export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyLink }: ComposerProps) {
+export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewShare, copyLink }: ComposerProps) {
   const [mode, setMode] = useState('files')
   const [tabPointerFocus, setTabPointerFocus] = useState(false)
   const [entries, setEntries] = useState<DraftEntry[]>([])
@@ -241,7 +242,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
     if (activeOperation.current || readingFiles.current) return
     const operation = new AbortController()
     activeOperation.current = operation
-    const key = retryKey.current ?? newRetryKey()
+    const key = retryKey.current ?? newRetryKey(serverNow())
     retryKey.current = key
     setInterruption(null)
     setError('')

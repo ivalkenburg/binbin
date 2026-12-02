@@ -55,13 +55,19 @@ function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string)
   return { method, headers, body: JSON.stringify(body) }
 }
 
-export type Session = { userId: string; username: string; limits: Limits }
+export type Session = { userId: string; username: string; limits: Limits; serverNow: () => number }
 export type SharePage = { items: OwnedShare[]; total: number; next: string | null; nextExpiryInMs: number | null; serverTime: number }
 export type UploadStatus =
   | { state: 'committed'; share: OwnedShare }
   | { state: 'receiving' | 'failed' | 'missing' | 'revoked' | 'expired' }
 
-export const loadSession = (signal?: AbortSignal) => request<Session>('/session', { signal })
+export async function loadSession(signal?: AbortSignal): Promise<Session> {
+  const { serverTime = Date.now(), ...session } = await request<
+    Omit<Session, 'serverNow'> & { serverTime?: number }
+  >('/session', { signal })
+  const receivedAt = performance.now()
+  return { ...session, serverNow: () => Math.floor(serverTime + (performance.now() - receivedAt)) }
+}
 export async function login(username: string, password: string) {
   const response = await fetchResponse('/login', jsonOptions('POST', { username, password }))
   // The cookie is set in the response headers. A later session check tells the

@@ -128,7 +128,8 @@ test('shows opens and the most recent open on a narrow workspace', async ({ page
   await expect(row.getByText(/1\sopen\s·\sLast\sopened\sjust\snow/)).toBeVisible()
 })
 
-test('browses and downloads nested Unicode files through the public tree and ZIP', async ({ page, browser }, testInfo) => {
+test('uploads with a skewed clock and downloads nested Unicode files from the tree and ZIP', async ({ page, browser }, testInfo) => {
+  await page.clock.setFixedTime(Date.now() + 2 * 60 * 60_000)
   await signIn(page)
   const folder = testInfo.outputPath('handoff')
   await mkdir(join(folder, 'assets', '子'), { recursive: true })

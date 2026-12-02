@@ -80,9 +80,11 @@ describe('draft validation', () => {
   })
 
   it('assigns a timestamp and independent random identity to each draft', () => {
-    const key = newRetryKey()
+    const time = 1_800_000_000_000
+    const key = newRetryKey(time)
     expect(key).toMatch(/^\d{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-    expect(newRetryKey()).not.toBe(key)
+    expect(key.startsWith(`${time}-`)).toBe(true)
+    expect(newRetryKey(time)).not.toBe(key)
   })
 })
 

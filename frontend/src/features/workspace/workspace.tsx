@@ -14,9 +14,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { ApiError, deleteShare, getOwnedShare, updateShare } from '@/lib/api'
 import { expiries, scheduleExpiry, type Expiry, type Limits, type OwnedShare } from '@/lib/shares'
 
-export function Workspace({ ownerId, limits, copy, notify }: {
+export function Workspace({ ownerId, limits, serverNow, copy, notify }: {
   ownerId: string
   limits: Limits
+  serverNow: () => number
   copy: (text: string, success: string) => Promise<boolean>
   notify: (text: string) => void
 }) {
@@ -141,6 +142,7 @@ export function Workspace({ ownerId, limits, copy, notify }: {
       <Composer
         ownerId={ownerId}
         limits={limits}
+        serverNow={serverNow}
         created={created}
         onCreate={(share) => { setReceipt({ share, expired: false }); shareChannel.current?.postMessage(null); refresh() }}
         onNewShare={() => setReceipt(null)}

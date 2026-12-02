@@ -220,7 +220,7 @@ export function App() {
       ) : recipientRoute ? (
         <Recipient share={share} token={token ?? ''} loading={loading} copy={copy} />
       ) : session ? (
-        <Workspace key={session.userId} ownerId={session.userId} limits={session.limits} copy={copy} notify={(text) => setToast({ text })} />
+        <Workspace key={session.userId} ownerId={session.userId} limits={session.limits} serverNow={session.serverNow} copy={copy} notify={(text) => setToast({ text })} />
       ) : loading ? (
         <main id="main-content"><p className="sr-only" role="status">Opening workspace…</p></main>
       ) : (

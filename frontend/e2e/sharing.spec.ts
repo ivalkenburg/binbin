@@ -714,13 +714,15 @@ test('refreshes active shares and clears the ready link at expiry', async ({ pag
   await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
 })
 
-async function editShare(page: Page, title: string, nextTitle: string, expiry: string) {
+async function editShare(page: Page, title: string, nextTitle: string, expiry?: string) {
   await page.getByRole('button', { name: `Actions for ${title}` }).click()
   await page.getByRole('menuitem', { name: 'Edit share' }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit share' })
   await dialog.getByLabel('Name', { exact: true }).fill(nextTitle)
-  await dialog.getByRole('combobox', { name: 'Expires' }).click()
-  await page.getByRole('option', { name: expiry, exact: true }).click()
+  if (expiry) {
+    await dialog.getByRole('combobox', { name: 'Expires' }).click()
+    await page.getByRole('option', { name: expiry, exact: true }).click()
+  }
   await dialog.getByRole('button', { name: 'Save' }).click()
 }
 
@@ -783,8 +785,12 @@ test('a late edit response cannot restore an older receipt expiry', async ({ pag
   }
 })
 
-for (const action of ['restore', 'edit', 'switch tabs'] as const) test(
-  `a delayed expiry extension respects the composer after ${action}`, async ({ page, context }) => {
+for (const [action, testName] of [
+  ['restore', 'restores an untouched receipt after a delayed expiry extension'],
+  ['edit', 'keeps draft edits visible after a delayed expiry extension'],
+  ['switch tabs', 'keeps the selected draft tab focused after a delayed expiry extension'],
+  ['rename', 'keeps the original expiry after a delayed rename'],
+] as const) test(testName, async ({ page, context }) => {
   const title = `Receipt before ${action}`
   const extendedTitle = `Extended ${title}`
   await page.clock.install()
@@ -811,8 +817,16 @@ for (const action of ['restore', 'edit', 'switch tabs'] as const) test(
     await route.fulfill({ response })
   })
   try {
-    await editShare(editor, title, extendedTitle, 'Never')
+    await editShare(editor, title, extendedTitle, action === 'rename' ? undefined : 'Never')
     await expect.poll(() => fetched).toBe(true)
+    if (action === 'rename') {
+      await page.clock.fastForward(59 * 60_000)
+      release()
+      await expect(page.locator('.receipt-heading p')).toHaveText(extendedTitle)
+      await page.clock.fastForward(2 * 60_000)
+      await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
+      return
+    }
     await page.clock.fastForward(60 * 60_000 + 1000)
     await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
     const name = page.getByLabel('Share name (optional)')

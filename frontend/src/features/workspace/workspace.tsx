@@ -82,11 +82,11 @@ export function Workspace({ ownerId, limits, serverNow, copy, notify }: {
   }, [refreshToken])
 
   useEffect(() => {
-    if (created?.expiresInMs == null) return
-    return scheduleExpiry(created.expiresInMs, () => {
+    if (created?.expiresAt == null) return
+    return scheduleExpiry(created.expiresAt - serverNow(), () => {
       setReceipt((current) => current?.share === created ? { share: created, expired: true } : current)
     })
-  }, [created])
+  }, [created, serverNow])
 
   async function confirmEdit(event: FormEvent) {
     event.preventDefault()

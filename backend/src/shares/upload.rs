@@ -31,7 +31,7 @@ use crate::{
 use super::{
     OwnedShare, Share,
     manifest::{self, ENVELOPE_PER_ENTRY, Validated},
-    retry::{header_key, invalid_key, key_is_current, key_time},
+    retry::{RetryKey, invalid_key},
 };
 
 const MAX_TIME: Duration = Duration::from_secs(30 * 60);
@@ -57,16 +57,15 @@ pub enum Status {
     Expired,
 }
 
-async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
-    let time = key_time(key)?;
+async fn status(state: &AppState, owner: &User, key: &RetryKey) -> Result<Status> {
     let record: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT state, share_id FROM upload_requests WHERE owner_id = ? AND retry_key = ?",
     )
     .bind(&owner.id)
-    .bind(key)
+    .bind(&key.raw)
     .fetch_optional(&state.db)
     .await?;
-    let current = key_is_current(time, db::now());
+    let current = key.is_current(db::now());
     match record {
         Some((state, _)) if state == "receiving" => Ok(Status::Receiving),
         Some((state, _)) if state == "failed" && current => Ok(Status::Failed),
@@ -89,6 +88,7 @@ pub async fn get_status(
     owner: User,
     Path(key): Path<String>,
 ) -> Result<Json<Status>> {
+    let key = RetryKey::parse(key)?;
     Ok(Json(status(&state, &owner, &key).await?))
 }
 
@@ -97,7 +97,7 @@ pub async fn discard(
     owner: User,
     Path(key): Path<String>,
 ) -> Result<Json<Status>> {
-    let time = key_time(&key)?;
+    let key = RetryKey::parse(key)?;
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let now = db::now();
     if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
@@ -114,7 +114,7 @@ pub async fn discard(
          WHERE owner_id = ? AND retry_key = ? AND state = 'receiving' AND object_key IS NOT NULL",
     )
     .bind(&owner.id)
-    .bind(&key)
+    .bind(&key.raw)
     .execute(&mut *tx)
     .await?;
 
@@ -129,12 +129,12 @@ pub async fn discard(
          ON CONFLICT(owner_id, retry_key) DO UPDATE SET state = 'committed', object_key = NULL
          WHERE upload_requests.state != 'committed'",
     )
-    .bind(&key)
-    .bind(time)
+    .bind(&key.raw)
+    .bind(key.time)
     .bind(now)
     .bind(&owner.id)
-    .bind(key_is_current(time, now))
-    .bind(&key)
+    .bind(key.is_current(now))
+    .bind(&key.raw)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -177,10 +177,7 @@ async fn upload(
     owner: User,
     request: Request,
 ) -> Result<(StatusCode, Json<OwnedShare>)> {
-    let key = header_key(request.headers())?
-        .ok_or_else(invalid_key)?
-        .to_owned();
-    let time = key_time(&key)?;
+    let key = RetryKey::from_headers(request.headers())?.ok_or_else(invalid_key)?;
     match status(&state, &owner, &key).await? {
         Status::Missing | Status::Failed => {}
         existing => return status_response(existing),
@@ -211,7 +208,7 @@ async fn upload(
     // revoked retry record as soon as its window closes.
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let now = db::now();
-    if !key_is_current(time, now) {
+    if !key.is_current(now) {
         return status_response(Status::Expired);
     }
     let claimed = sqlx::query(
@@ -219,7 +216,7 @@ async fn upload(
          SELECT id, ?, ?, ?, 'receiving', ? FROM users WHERE id = ?
          ON CONFLICT(owner_id, retry_key) DO UPDATE SET state = 'receiving', object_key = excluded.object_key, started_at = excluded.started_at
          WHERE upload_requests.state = 'failed'",
-    ).bind(&key).bind(time).bind(now).bind(&share.id).bind(&owner.id).execute(&mut *tx).await?;
+    ).bind(&key.raw).bind(key.time).bind(now).bind(&share.id).bind(&owner.id).execute(&mut *tx).await?;
     if claimed.rows_affected() == 0 {
         tx.commit().await?;
         drop(guard);
@@ -252,7 +249,7 @@ async fn upload(
             );
             let received = receive(&state, &mut multipart, &share).await;
             let result = match received {
-                Ok(manifest) => publish(&state, &owner, &key, &mut share, manifest).await,
+                Ok(manifest) => publish(&state, &owner, &key.raw, &mut share, manifest).await,
                 Err(error) => Err(error),
             };
             match result {

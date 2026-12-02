@@ -351,9 +351,7 @@ async fn create_paste(
     headers: HeaderMap,
     request: std::result::Result<Json<PasteDraft>, JsonRejection>,
 ) -> Result<(StatusCode, Json<OwnedShare>)> {
-    let retry_key = retry::header_key(&headers)?
-        .map(|key| retry::key_time(key).map(|time| (key, time)))
-        .transpose()?;
+    let retry_key = retry::RetryKey::from_headers(&headers)?;
     let PasteDraft {
         title: input,
         text,
@@ -404,12 +402,12 @@ async fn create_paste(
     } else {
         state.db.begin().await?
     };
-    if let Some((key, time)) = retry_key {
+    if let Some(key) = &retry_key {
         let previous: Option<Option<String>> = sqlx::query_scalar(
             "SELECT share_id FROM paste_requests WHERE owner_id = ? AND retry_key = ?",
         )
         .bind(&owner.id)
-        .bind(key)
+        .bind(&key.raw)
         .fetch_optional(&mut *tx)
         .await?;
         if let Some(id) = previous {
@@ -428,7 +426,7 @@ async fn create_paste(
                 "The original paste is no longer active. Try again to create a new link.",
             ));
         }
-        if !retry::key_is_current(time, db::now()) {
+        if !key.is_current(db::now()) {
             return Err(ApiError::new(
                 StatusCode::GONE,
                 "paste_retry_expired",
@@ -443,11 +441,11 @@ async fn create_paste(
         .bind(&language)
         .execute(&mut *tx)
         .await?;
-    if let Some((key, time)) = retry_key {
+    if let Some(key) = retry_key {
         sqlx::query("INSERT INTO paste_requests (owner_id, retry_key, key_time, share_id) VALUES (?, ?, ?, ?)")
             .bind(&owner.id)
-            .bind(key)
-            .bind(time)
+            .bind(key.raw)
+            .bind(key.time)
             .bind(&share.id)
             .execute(&mut *tx)
             .await?;

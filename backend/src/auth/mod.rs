@@ -194,12 +194,16 @@ impl FromRequestParts<AppState> for User {
     }
 }
 
-/// The signed-in account behind a request's session cookie, if any.
-pub async fn viewer(state: &AppState, headers: &HeaderMap) -> Result<Option<User>> {
-    match cookie_token(headers) {
-        Some(token) => session_user(state, token).await,
-        None => Ok(None),
-    }
+/// The signed-in user id behind a request's session cookie, if any.
+pub async fn viewer_id(state: &AppState, headers: &HeaderMap) -> sqlx::Result<Option<String>> {
+    let Some(token) = cookie_token(headers) else {
+        return Ok(None);
+    };
+    sqlx::query_scalar("SELECT user_id FROM sessions WHERE digest = ? AND expires_at > ?")
+        .bind(digest(token))
+        .bind(db::now())
+        .fetch_optional(&state.db)
+        .await
 }
 
 async fn session_user(state: &AppState, token: &str) -> Result<Option<User>> {

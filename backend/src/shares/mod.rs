@@ -584,9 +584,9 @@ pub struct PublicShare {
 
 async fn record_open(state: &AppState, headers: &HeaderMap, share_id: &str, owner_id: &str) {
     let record = async {
-        if auth::viewer(state, headers)
+        if auth::viewer_id(state, headers)
             .await?
-            .is_some_and(|viewer| viewer.id == owner_id)
+            .is_some_and(|viewer| viewer == owner_id)
         {
             return Ok(());
         }
@@ -598,18 +598,26 @@ async fn record_open(state: &AppState, headers: &HeaderMap, share_id: &str, owne
         .bind(share_id)
         .execute(&state.open_stats_db)
         .await?;
-        Ok::<_, ApiError>(())
+        Ok::<_, sqlx::Error>(())
     };
     // A busy writer must not delay content that was already read successfully.
-    if !matches!(
-        tokio::time::timeout(OPEN_RECORD_TIMEOUT, record).await,
-        Ok(Ok(()))
-    ) {
-        tracing::warn!(
-            event = "share.open_not_confirmed",
-            %share_id,
-            "Could not confirm share open count"
-        );
+    match tokio::time::timeout(OPEN_RECORD_TIMEOUT, record).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(
+                event = "share.open_not_confirmed",
+                %share_id,
+                %error,
+                "Could not confirm share open count"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                event = "share.open_not_confirmed",
+                %share_id,
+                "Could not confirm share open count before timeout"
+            );
+        }
     }
 }
 

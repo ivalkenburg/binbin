@@ -11,7 +11,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import {
   byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, languages, parentPaths,
-  pasteStats, validateSelection, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
+  pasteStats, validateSelection, validateTitle, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
 } from '@/lib/shares'
 import { ApiError, createPaste } from '@/lib/api'
 import { discardUploadStatus, newRetryKey, reconcileUpload, sendFiles, type Transfer } from '@/lib/upload'
@@ -70,8 +70,9 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
   const draftLocked = busy || interruption?.action === 'check' || interruption?.keepDraft === true
   const fileValidation = useMemo(() => validateSelection(entries, limits), [entries, limits])
   const { bytes: pasteBytes, lines: pasteCount } = useMemo(() => pasteStats(paste), [paste])
-  const validation = mode === 'files' ? fileValidation
-    : pasteBytes > limits.maxPasteBytes ? `The paste exceeds ${formatSize(limits.maxPasteBytes)}.` : ''
+  const titleValidation = validateTitle(mode === 'files' ? fileTitle : pasteTitle)
+  const validation = titleValidation || (mode === 'files' ? fileValidation
+    : pasteBytes > limits.maxPasteBytes ? `The paste exceeds ${formatSize(limits.maxPasteBytes)}.` : '')
   const { staged, selectionLabel, selectedBytes } = useMemo(() => {
     const foldersWithChildren = new Set(entries.flatMap(({ path }) => parentPaths(path)))
     const staged = entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
@@ -524,7 +525,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
             setError('')
             setPasteTitle(event.target.value)
           }
-        }} maxLength={120} disabled={draftLocked || reading} className="share-title-input" />
+        }} disabled={draftLocked || reading} className="share-title-input" />
         <Select value={expiry} onValueChange={(value) => {
           draftEdited()
           setExpiry(value as Expiry)

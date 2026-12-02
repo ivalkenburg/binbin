@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, parentPaths,
-  pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection,
+  pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection, validateTitle,
 } from './shares'
 import { newRetryKey } from './upload'
 
@@ -70,6 +70,13 @@ describe('draft validation', () => {
     expect(validateSelection([{ path: 'Kit/one' }, { path: 'kit/two' }], portableLimits)).toContain('“kit” conflicts with “Kit”')
     expect(validateSelection([{ path: 'é.txt' }, { path: 'e\u0301.txt' }], portableLimits)).toContain('conflicts')
     expect(validateSelection([{ path: 'ß.txt' }, { path: 'ẞ.txt' }], portableLimits)).toContain('conflicts')
+  })
+
+  it('validates share titles by Unicode scalar values and rejects control characters', () => {
+    expect(validateTitle('')).toBe('')
+    expect(validateTitle('  ' + '📁'.repeat(120) + '  ')).toBe('')
+    expect(validateTitle('📁'.repeat(121))).toContain('up to 120 characters')
+    expect(validateTitle('bad\x07title')).toContain('control characters')
   })
 
   it('assigns a timestamp and independent random identity to each draft', () => {

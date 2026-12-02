@@ -264,6 +264,14 @@ export function pasteStats(text: string) {
   return { bytes, lines }
 }
 
+export function validateTitle(title: string): string {
+  const trimmed = title.trim()
+  if (Array.from(trimmed).length > 120 || /\p{Cc}/u.test(trimmed)) {
+    return 'Use a share name of up to 120 characters without control characters.'
+  }
+  return ''
+}
+
 export function validateSelection(entries: DraftEntry[], limits: Limits): string {
   const paths = new Map<string, string>()
   const declared = new Map<string, boolean>()

@@ -98,7 +98,7 @@ async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
             };
             let share = super::find_owned(state, owner, &id).await?;
             Ok(share.map_or(Status::Revoked, |share| Status::Committed {
-                share: Box::new(share.owned(&state.public_origin)),
+                share: Box::new(share.owned(&state.public_origin, db::now())),
             }))
         }
         _ if !current => Ok(Status::Expired),
@@ -294,7 +294,10 @@ async fn upload(
                         has_folders = share.has_folders,
                         "Created file share"
                     );
-                    Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
+                    Ok((
+                        StatusCode::CREATED,
+                        Json(share.owned(&state.public_origin, db::now())),
+                    ))
                 }
                 Err(error) => {
                     tracing::warn!(

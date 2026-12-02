@@ -135,12 +135,10 @@ impl Share {
         Ok(())
     }
 
-    fn owned(self, public_origin: &str) -> OwnedShare {
+    fn owned(self, public_origin: &str, now: i64) -> OwnedShare {
         OwnedShare {
             url: format!("{public_origin}/s/{}", self.token),
-            expires_in_ms: self
-                .expires_at
-                .map(|deadline| remaining_ms(deadline, db::now())),
+            expires_in_ms: self.expires_at.map(|deadline| remaining_ms(deadline, now)),
             open_count: self.open_count,
             last_opened_at: self.last_opened_at,
             share: self,
@@ -316,7 +314,7 @@ pub async fn list(
     Ok(Json(Page {
         items: shares
             .into_iter()
-            .map(|share| share.owned(&state.public_origin))
+            .map(|share| share.owned(&state.public_origin, server_time))
             .collect(),
         next,
         total,
@@ -447,7 +445,10 @@ async fn create_paste(
         bytes = text_bytes,
         "Created paste share"
     );
-    Ok((StatusCode::CREATED, Json(share.owned(&state.public_origin))))
+    Ok((
+        StatusCode::CREATED,
+        Json(share.owned(&state.public_origin, db::now())),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -486,7 +487,7 @@ async fn get_owned(
     let share = find_owned(&state, &owner, &id)
         .await?
         .ok_or_else(ApiError::missing)?;
-    Ok(Json(share.owned(&state.public_origin)))
+    Ok(Json(share.owned(&state.public_origin, db::now())))
 }
 
 async fn update(
@@ -533,7 +534,7 @@ async fn update(
         expires_at = share.expires_at,
         "Updated share"
     );
-    Ok(Json(share.owned(&state.public_origin)))
+    Ok(Json(share.owned(&state.public_origin, db::now())))
 }
 
 async fn delete(

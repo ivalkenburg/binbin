@@ -30,6 +30,10 @@ fn format_size(bytes: i64) -> String {
         value /= 1024.0;
         unit += 1;
     }
+    if (value * 10.0).round() >= 10_240.0 && unit < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
     let rounded = format!("{value:.1}");
     format!(
         "{} {}",
@@ -130,9 +134,14 @@ mod tests {
 
     #[test]
     fn formats_sizes_like_the_workspace() {
+        assert_eq!(format_size(0), "0 B");
         assert_eq!(format_size(5), "5 B");
+        assert_eq!(format_size(1023), "1023 B");
         assert_eq!(format_size(1024), "1 KiB");
+        assert_eq!(format_size(1024 * 1024 - 1), "1 MiB");
         assert_eq!(format_size(25 * 1024 * 1024 + 300_000), "25.3 MiB");
+        assert_eq!(format_size(1024_i64.pow(3) - 1), "1 GiB");
+        assert_eq!(format_size(1024_i64.pow(4)), "1 TiB");
     }
 
     #[test]

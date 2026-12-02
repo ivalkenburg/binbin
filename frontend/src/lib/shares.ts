@@ -74,6 +74,10 @@ export function formatSize(bytes: number) {
     value /= 1024
     unit++
   }
+  if (Math.round(value * 10) >= 10_240 && unit < SIZE_UNITS.length) {
+    value /= 1024
+    unit++
+  }
   return sizeFormatter.format(value) + ' ' + SIZE_UNITS[unit - 1]
 }
 

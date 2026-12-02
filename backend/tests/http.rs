@@ -1289,6 +1289,24 @@ async fn cli_user_commands_validate_duplicates_missing_users_and_listing() {
     let empty_pw = fixture.cli_raw(&["user", "add", "bob", "--password-stdin"], Some("\n"));
     assert!(!empty_pw.status.success());
 
+    let oversized_utf8 = "é".repeat(514) + "\n";
+    let too_long = fixture.cli_raw(
+        &["user", "add", "bob", "--password-stdin"],
+        Some(&oversized_utf8),
+    );
+    assert!(!too_long.status.success());
+    assert!(
+        String::from_utf8_lossy(&too_long.stderr).contains("1 to 1024 bytes"),
+        "{}",
+        String::from_utf8_lossy(&too_long.stderr)
+    );
+
+    fixture.cli(
+        &["user", "add", "crlf-user", "--password-stdin"],
+        Some("crlf-secret\r\n"),
+    );
+    let _ = fixture.login("crlf-user", "crlf-secret").await;
+
     let missing_passwd = fixture.cli_raw(
         &["user", "passwd", "ghost", "--password-stdin"],
         Some("secret\n"),

@@ -34,7 +34,7 @@ use crate::{
 
 const SESSION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const COOKIE: &str = "binbin_session";
-const PASSWORD_BYTES: usize = 1024;
+pub(crate) const PASSWORD_BYTES: usize = 1024;
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 pub fn token() -> String {

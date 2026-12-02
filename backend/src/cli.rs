@@ -51,14 +51,20 @@ fn name(input: &str) -> Result<String> {
 
 fn password(stdin: bool) -> Result<String> {
     if stdin {
-        let mut line = String::new();
-        io::stdin().lock().take(1027).read_line(&mut line)?;
-        return Ok(line
-            .strip_suffix('\n')
-            .map_or(line.as_str(), |line| {
-                line.strip_suffix('\r').unwrap_or(line)
-            })
-            .to_owned());
+        let mut bytes = Vec::new();
+        io::stdin()
+            .lock()
+            .take((auth::PASSWORD_BYTES + 3) as u64)
+            .read_until(b'\n', &mut bytes)?;
+        let line = bytes.strip_suffix(b"\n").map_or(bytes.as_slice(), |line| {
+            line.strip_suffix(b"\r").unwrap_or(line)
+        });
+        ensure!(
+            (1..=auth::PASSWORD_BYTES).contains(&line.len()),
+            "Password must be 1 to {} bytes",
+            auth::PASSWORD_BYTES
+        );
+        return String::from_utf8(line.to_vec()).context("Password must be valid UTF-8");
     }
     let first = rpassword::prompt_password("Password: ")?;
     ensure!(
@@ -141,7 +147,7 @@ async fn manage(pool: &SqlitePool, command: UserCommand) -> Result<()> {
                 print!("Delete {name}? [y/N] ");
                 io::stdout().flush()?;
                 let mut answer = String::new();
-                io::stdin().read_line(&mut answer)?;
+                io::stdin().lock().take(64).read_line(&mut answer)?;
                 if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
                     println!("Deletion canceled.");
                     return Ok(());

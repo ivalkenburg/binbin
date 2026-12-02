@@ -1,6 +1,7 @@
 import { useMemo, useState, type CSSProperties } from 'react'
-import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, FileText, Folder, FolderOpen, Link2Off, LoaderCircle } from 'lucide-react'
+import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, FileText, Folder, FolderOpen, Link2Off } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingIndicator } from '@/components/ui/loading-indicator'
 import { fileLabel, formatSize, indexPaste, languages, pasteFilename, pastePage, downloadBlob, type ShareEntry, type FileShare, type PasteShare, type PublicShare } from '@/lib/shares'
 import { fileHref, rawHref, zipHref } from '@/lib/api'
 
@@ -97,20 +98,32 @@ export function Recipient({ share, loading, copy, token }: {
   loading: boolean
   copy: (text: string, success: string) => Promise<boolean>
 }) {
-  if (!share) {
-    const Icon = loading ? LoaderCircle : Link2Off
-    return (
-      <main id="main-content" className="page-frame recipient-content recipient-empty">
-        <span className="recipient-type"><Icon size={28} className={loading ? 'working' : undefined} /></span>
-        <h1>{loading ? 'Opening share…' : 'Share unavailable'}</h1>
-        {!loading && <p>Check the link or ask the sender for a new one.</p>}
-        {!loading && <Button asChild variant="outline"><a href="/">Go to workspace</a></Button>}
-      </main>
-    )
-  }
-  return share.kind === 'files'
-    ? <SharedFiles key={share.id} share={share} token={token} />
-    : <SharedPaste key={share.id} share={share} copy={copy} token={token} />
+  return (
+    <main id="main-content" className="page-frame recipient-content">
+      <div className="loading-region">
+        {share && (
+          <div className="recipient-share" inert={loading} aria-busy={loading}>
+            {share.kind === 'files'
+              ? <SharedFiles key={share.id} share={share} token={token} />
+              : <SharedPaste key={share.id} share={share} copy={copy} token={token} />}
+          </div>
+        )}
+        {loading && (
+          <div className={share ? 'loading-overlay' : 'surface recipient-panel'}>
+            <LoadingIndicator label="Opening share…" />
+          </div>
+        )}
+        {!loading && !share && (
+          <div className="recipient-empty">
+            <span className="recipient-type"><Link2Off size={28} aria-hidden="true" /></span>
+            <h1>Share unavailable</h1>
+            <p>Check the link or ask the sender for a new one.</p>
+            <Button asChild variant="outline"><a href="/">Go to workspace</a></Button>
+          </div>
+        )}
+      </div>
+    </main>
+  )
 }
 
 function SharedFiles({ share, token }: { share: FileShare; token: string }) {
@@ -119,7 +132,7 @@ function SharedFiles({ share, token }: { share: FileShare; token: string }) {
   const [expansion] = useState(() => new Map<string, boolean>())
   const Icon = share.hasFolders ? Folder : File
   return (
-    <main id="main-content" className="page-frame recipient-content">
+    <>
       <div className="recipient-heading">
         <span className="recipient-type"><Icon size={25} /></span>
         <div>
@@ -135,7 +148,7 @@ function SharedFiles({ share, token }: { share: FileShare; token: string }) {
         <FileTree folder={root} depth={0} expansion={expansion} token={token} />
       </section>
       {share.hasFolders && <p className="download-note">The ZIP keeps the original folder structure.</p>}
-    </main>
+    </>
   )
 }
 
@@ -150,7 +163,7 @@ function SharedPaste({ share, copy, token }: { share: PasteShare; copy: (text: s
   const end = start + lines.length
   const languageLabel = languages[share.language] ?? share.language
   return (
-    <main id="main-content" className="page-frame recipient-content">
+    <>
       <div className="recipient-heading">
         <span className="recipient-type paste-type"><Code2 size={26} /></span>
         <div>
@@ -184,6 +197,6 @@ function SharedPaste({ share, copy, token }: { share: PasteShare; copy: (text: s
           </nav>
         )}
       </section>
-    </main>
+    </>
   )
 }

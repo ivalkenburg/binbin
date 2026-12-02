@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CircleCheck, CircleX, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingIndicator } from '@/components/ui/loading-indicator'
 import { Recipient } from '@/features/recipient/recipient'
 import { SignIn } from '@/features/sign-in/sign-in'
 import { Workspace } from '@/features/workspace/workspace'
@@ -66,10 +67,7 @@ export function App() {
     }
     function onRestore(event: PageTransitionEvent) {
       if (!event.persisted) return
-      if (recipientRoute) {
-        setShare(undefined)
-        setLoading(true)
-      }
+      if (recipientRoute) setLoading(true)
       refresh()
     }
 
@@ -222,7 +220,9 @@ export function App() {
       ) : session ? (
         <Workspace key={session.userId} ownerId={session.userId} limits={session.limits} serverNow={session.serverNow} copy={copy} notify={(text) => setToast({ text })} />
       ) : loading ? (
-        <main id="main-content"><p className="sr-only" role="status">Opening workspace…</p></main>
+        <main id="main-content" className="login-page">
+          <LoadingIndicator label="Opening workspace…" />
+        </main>
       ) : (
         <SignIn confirming={confirmingSignIn} confirmationError={signInError} onSignIn={() => refreshTabs('sign-in')} />
       )}

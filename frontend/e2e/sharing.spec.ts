@@ -28,6 +28,20 @@ async function shareLink(page: Page) {
   return page.getByRole('textbox', { name: 'Share link' }).inputValue()
 }
 
+async function holdResponse(page: Page, match: string | ((url: URL) => boolean), whilePending: () => Promise<void>) {
+  let release!: () => void
+  const allowed = new Promise<void>((resolve) => { release = resolve })
+  await page.route(match, async (route) => {
+    await allowed
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await whilePending()
+  } finally {
+    release()
+  }
+}
+
 test('sign in, create and copy a paste, isolate owners, and revoke its public link', async ({ page, browser, context }) => {
   await signIn(page)
   const ownerBar = await page.locator('.topbar').evaluate((bar) => getComputedStyle(bar).backgroundColor)
@@ -49,7 +63,13 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
   try {
     expect(await recipient.cookies()).toHaveLength(0)
     const reader = await recipient.newPage()
-    await reader.goto(url)
+    const openingShare = reader.getByRole('status').filter({ hasText: 'Opening share…' })
+    const publicRequest = '**/api/public/shares/*'
+    await holdResponse(reader, publicRequest, async () => {
+      await reader.goto(url)
+      await expect(openingShare).toHaveCSS('opacity', '1')
+      await expect(reader.getByRole('banner')).toBeVisible()
+    })
     await expect(reader.getByRole('heading', { name: 'Browser paste' })).toBeVisible()
     await expect(reader.getByLabel('Paste contents')).toContainText('<script>window.pasteRan = true</script>')
     const loadedFonts = await reader.evaluate(async (text) => {
@@ -102,7 +122,16 @@ test('sign in, create and copy a paste, isolate owners, and revoke its public li
     await expect(page.getByRole('heading', { name: 'Your link is ready' })).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Create link' })).toBeVisible()
 
-    await reader.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    const preview = reader.locator('.recipient-share')
+    const previewBounds = await preview.boundingBox()
+    await holdResponse(reader, publicRequest, async () => {
+      await reader.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+      await expect(openingShare).toHaveCSS('opacity', '1')
+      await expect(reader.getByRole('heading', { name: 'Browser paste' })).toBeHidden()
+      await expect(preview).toHaveCSS('visibility', 'hidden')
+      const height = await preview.evaluate((element) => element.getBoundingClientRect().height)
+      expect(height).toBe(previewBounds?.height)
+    })
     await expect(reader.getByRole('heading', { name: 'Share unavailable' })).toBeVisible()
     await page.getByRole('button', { name: 'Sign out' }).click()
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
@@ -374,23 +403,28 @@ async function seedPaginatedShares(page: Page, owner: string) {
   await page.reload()
 }
 
-test('disables pagination and hides stale rows while a new query loads', async ({ page }) => {
+test('keeps the table and pagination in place while a new query loads', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await seedPaginatedShares(page, 'pagination-loading')
   const next = page.getByRole('button', { name: 'Next', exact: true })
   await expect(next).toBeEnabled()
-  let release!: () => void
-  const allowed = new Promise<void>((resolve) => { release = resolve })
-  await page.route((url) => url.pathname === '/api/shares' && url.searchParams.get('q') === 'nothing to find', async (route) => {
-    await allowed
-    await route.continue()
-  })
-  try {
-    await page.getByRole('searchbox', { name: 'Search shares' }).fill('nothing to find')
+  const search = page.getByRole('searchbox', { name: 'Search shares' })
+  const table = page.locator('.shares-table')
+  const pagination = page.getByRole('navigation', { name: 'Share pages' })
+  const tableBounds = await table.boundingBox()
+  const paginationBounds = await pagination.boundingBox()
+  await holdResponse(page, (url) => url.pathname === '/api/shares' && url.searchParams.get('q') === 'nothing to find', async () => {
+    await search.fill('nothing to find')
+    const loading = page.getByRole('status').filter({ hasText: 'Loading shares…' })
+    await expect(loading).toHaveCSS('opacity', '1')
+    await expect(loading.locator('svg')).toHaveCSS('animation-name', 'none')
     await expect(next).toBeDisabled()
     await expect(page.getByRole('link', { name: /Pagination sample/ })).toHaveCount(0)
-  } finally {
-    release()
-  }
+    await expect(search).toBeFocused()
+    expect(await table.boundingBox()).toEqual(tableBounds)
+    expect(await pagination.boundingBox()).toEqual(paginationBounds)
+  })
   await expect(page.getByText('No matching shares')).toBeVisible()
 })
 
@@ -575,10 +609,16 @@ test('preserves search focus after zero-result clears and keeps pagination on ta
   await next.click()
   const prev = page.getByRole('button', { name: 'Previous', exact: true })
   await expect(prev).toBeEnabled()
-  const pageTwoFirst = await page.locator('.shares-table tbody a.share-name').first().textContent()
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  const firstShare = page.locator('.shares-table tbody a.share-name').first()
+  const pageTwoFirst = await firstShare.textContent()
+  await holdResponse(page, (url) => url.pathname === '/api/shares' && url.searchParams.has('before'), async () => {
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect(page.locator('.shares-table')).toHaveAttribute('aria-busy', 'true')
+    await expect(firstShare).toHaveText(pageTwoFirst ?? '')
+    await expect(page.getByRole('status').filter({ hasText: 'Loading shares…' })).toHaveCount(0)
+  })
   await expect(prev).toBeEnabled()
-  await expect(page.locator('.shares-table tbody a.share-name').first()).toHaveText(pageTwoFirst ?? '')
+  await expect(firstShare).toHaveText(pageTwoFirst ?? '')
 
   await page.locator('.shares-table tbody tr').first().getByRole('button', { name: /^Actions for / }).click()
   await page.getByRole('menuitem', { name: 'Edit share' }).click()

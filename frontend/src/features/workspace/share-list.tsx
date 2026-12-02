@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Archive, Clock, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { LoadingIndicator } from '@/components/ui/loading-indicator'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -20,7 +21,6 @@ type ShareListProps = {
 export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDelete }: ShareListProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
-  const [hasShares, setHasShares] = useState(false)
   const [settled, setSettled] = useState<{
     queryKey: string; fetchKey: string; snapshot?: { page: SharePage; receivedAt: number }; error?: string
   }>()
@@ -30,14 +30,17 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   const search = query.trim()
   const stack = cursors.version === version ? cursors.items : []
   const cursor = stack.at(-1) ?? null
-  const queryKey = JSON.stringify([search, filter, cursor, version])
-  const fetchKey = JSON.stringify([queryKey, reload, refreshToken])
+  const queryKey = JSON.stringify([search, filter, cursor])
+  const fetchKey = JSON.stringify([queryKey, version, reload, refreshToken])
   const result = settled?.queryKey === queryKey ? settled : undefined
   const { snapshot, error } = result ?? {}
   const page = snapshot?.page
-  const now = snapshot ? snapshot.page.serverTime + tick - snapshot.receivedAt : 0
   const loading = settled?.fetchKey !== fetchKey
-  const hasRows = Boolean(page?.items.length)
+  const displayed = snapshot ?? (loading ? settled?.snapshot : undefined)
+  const now = displayed ? displayed.page.serverTime + tick - displayed.receivedAt : 0
+  const rows = displayed?.page.items
+  const hasRows = Boolean(rows?.length)
+  const loadingResults = loading && !result
 
   useEffect(() => {
     const controller = new AbortController()
@@ -45,7 +48,6 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
       try {
         const page = await listShares(ownerId, search, filter, cursor, controller.signal)
         if (controller.signal.aborted) return
-        if (!search && filter === 'all') setHasShares(page.total > 0)
         if (cursor && !page.items.length) {
           setCursors({ version, items: [] })
           return
@@ -87,55 +89,66 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
     <section className="share-section" aria-labelledby="active-shares">
       <div className="section-heading">
         <h2 id="active-shares" tabIndex={-1}>Active shares {page && <span>{page.total}</span>}</h2>
-        {(hasShares || Boolean(page?.total) || Boolean(query) || filter !== 'all') && (
-          <div className="share-filters">
-            <label className="search-field">
-              <Search size={16} aria-hidden="true" />
-              <Input aria-label="Search shares" type="search" placeholder="Search shares…" value={query} maxLength={120} onChange={(event) => { setQuery(event.target.value); navigate([]) }} />
-            </label>
-            <Select value={filter} onValueChange={(value) => { setFilter(value); navigate([]) }}>
-              <SelectTrigger aria-label="Filter by share type"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All types</SelectItem>
-                <SelectItem value="files">Files</SelectItem>
-                <SelectItem value="paste">Pastes</SelectItem>
-              </SelectContent>
-            </Select>
+        <div className="share-filters">
+          <label className="search-field">
+            <Search size={16} aria-hidden="true" />
+            <Input aria-label="Search shares" type="search" placeholder="Search shares…" value={query} maxLength={120} onChange={(event) => { setQuery(event.target.value); navigate([]) }} />
+          </label>
+          <Select value={filter} onValueChange={(value) => { setFilter(value); navigate([]) }}>
+            <SelectTrigger aria-label="Filter by share type"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All types</SelectItem>
+              <SelectItem value="files">Files</SelectItem>
+              <SelectItem value="paste">Pastes</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <div className="loading-region">
+        <div className="surface shares-table" aria-busy={loading}>
+          {error ? (
+            <div className="table-empty">
+              <p role="alert">{error}</p>
+              <Button type="button" variant="outline" disabled={loading} onClick={() => setReload((count) => count + 1)}>
+                {loading ? 'Retrying…' : 'Try again'}
+              </Button>
+            </div>
+          ) : hasRows ? (
+            <Table aria-label="Active shares">
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col" className="share-details-col">Details</TableHead>
+                  <TableHead scope="col" className="share-activity-col">Activity</TableHead>
+                  <TableHead scope="col" className="share-date-col">Created</TableHead>
+                  <TableHead scope="col" className="share-actions-col"><span className="sr-only">Actions</span></TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody inert={loadingResults}>
+                {rows?.map((share) => (
+                  <ShareRow key={share.id} share={share} now={now} onCopy={onCopy} onEdit={onEdit} onDelete={onDelete} />
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <div className="table-empty" inert={loadingResults}>
+              {!loadingResults && (
+                <>
+                  <Archive size={27} aria-hidden="true" />
+                  <strong>{search || filter !== 'all' ? 'No matching shares' : 'No active shares'}</strong>
+                  <p>{search || filter !== 'all' ? 'Try another search or filter.' : 'Create a share and it will appear here.'}</p>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+        {loadingResults && (
+          <div className="loading-overlay">
+            <LoadingIndicator label="Loading shares…" />
           </div>
         )}
       </div>
-      <div className="surface shares-table" aria-busy={loading}>
-        {error ? (
-          <div className="table-empty">
-            <p role="alert">{error}</p>
-            <Button type="button" variant="outline" onClick={() => setReload((count) => count + 1)}>Try again</Button>
-          </div>
-        ) : page?.items.length ? (
-          <Table aria-label="Active shares">
-            <TableHeader>
-              <TableRow>
-                <TableHead scope="col">Name</TableHead>
-                <TableHead scope="col" className="share-details-col">Details</TableHead>
-                <TableHead scope="col" className="share-activity-col">Activity</TableHead>
-                <TableHead scope="col" className="share-date-col">Created</TableHead>
-                <TableHead scope="col" className="share-actions-col"><span className="sr-only">Actions</span></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {page.items.map((share) => (
-                <ShareRow key={share.id} share={share} now={now} onCopy={onCopy} onEdit={onEdit} onDelete={onDelete} />
-              ))}
-            </TableBody>
-          </Table>
-        ) : (
-          <div className="table-empty">
-            <Archive size={27} aria-hidden="true" />
-            <strong>{loading ? 'Loading shares…' : search || filter !== 'all' ? 'No matching shares' : 'No active shares'}</strong>
-            <p>{!loading && (search || filter !== 'all' ? 'Try another search or filter.' : 'Create a share and it will appear here.')}</p>
-          </div>
-        )}
-      </div>
-      {(cursor || settled?.snapshot?.page.next) && (
+      {(cursor || page?.next || (loading && displayed?.page.next)) && (
         <nav className="share-pages" aria-label="Share pages">
           <Button type="button" variant="outline" disabled={!cursor || loading} onClick={() => navigate(stack.slice(0, -1))}>Previous</Button>
           <Button type="button" variant="outline" disabled={!page?.next || loading} onClick={() => page?.next && navigate([...stack, page.next])}>Next</Button>

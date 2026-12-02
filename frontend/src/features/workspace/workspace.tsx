@@ -145,7 +145,7 @@ export function Workspace({ ownerId, limits, serverNow, copy, notify }: {
         serverNow={serverNow}
         created={created}
         onCreate={(share) => { setReceipt({ share, expired: false }); shareChannel.current?.postMessage(null); refresh() }}
-        onNewShare={() => setReceipt(null)}
+        onDismissReceipt={() => setReceipt(null)}
         copyLink={copyLink}
       />
       <ShareList

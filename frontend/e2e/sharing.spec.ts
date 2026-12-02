@@ -783,13 +783,17 @@ test('a late edit response cannot restore an older receipt expiry', async ({ pag
   }
 })
 
-test('a delayed expiry extension restores the ready receipt', async ({ page, context }) => {
+for (const startDraft of [false, true]) test(startDraft
+  ? 'a delayed expiry extension leaves a new draft in view'
+  : 'a delayed expiry extension restores the ready receipt', async ({ page, context }) => {
+  const title = startDraft ? 'Receipt before a new draft' : 'Receipt with a deadline'
+  const extendedTitle = `Extended ${title}`
   await page.clock.install()
   await signIn(page, 'carol')
   const editor = await context.newPage()
   await editor.goto('/')
   await page.getByRole('tab', { name: 'Paste text' }).click()
-  await page.getByLabel('Share name (optional)').fill('Receipt with a deadline')
+  await page.getByLabel('Share name (optional)').fill(title)
   await page.getByLabel('Text or code').fill('keep the same link')
   await page.getByRole('combobox', { name: 'Link expires' }).click()
   await page.getByRole('option', { name: 'Expires in 1 hour' }).click()
@@ -800,6 +804,7 @@ test('a delayed expiry extension restores the ready receipt', async ({ page, con
   let release!: () => void
   const allowed = new Promise<void>((resolve) => { release = resolve })
   await page.route('**/api/shares/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
     expect(response.ok()).toBe(true)
     fetched = true
@@ -807,13 +812,23 @@ test('a delayed expiry extension restores the ready receipt', async ({ page, con
     await route.fulfill({ response })
   })
   try {
-    await editShare(editor, 'Receipt with a deadline', 'Extended receipt', 'Never')
+    await editShare(editor, title, extendedTitle, 'Never')
     await expect.poll(() => fetched).toBe(true)
     await page.clock.fastForward(60 * 60_000 + 1000)
     await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
+    const name = page.getByLabel('Share name (optional)')
+    if (startDraft) await name.fill('New file draft')
+    const refreshed = page.waitForResponse((response) => /\/api\/shares\/[^/]+$/.test(response.url()))
     release()
-    await expect(page.locator('.receipt-heading p')).toHaveText('Extended receipt')
-    await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
+    await (await refreshed).finished()
+    if (startDraft) {
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await expect(name).toHaveValue('New file draft')
+      await expect(name).toBeFocused()
+    } else {
+      await expect(page.locator('.receipt-heading p')).toHaveText(extendedTitle)
+      await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)
+    }
   } finally {
     release()
   }

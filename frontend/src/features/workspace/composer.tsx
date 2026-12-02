@@ -22,7 +22,7 @@ type ComposerProps = {
   serverNow: () => number
   created: OwnedShare | null
   onCreate: (share: OwnedShare) => void
-  onNewShare: () => void
+  onDismissReceipt: () => void
   copyLink: (share: OwnedShare) => Promise<boolean>
 }
 
@@ -41,7 +41,7 @@ function stagedEntries(entries: DraftEntry[]) {
   return entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
 }
 
-export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewShare, copyLink }: ComposerProps) {
+export function Composer({ ownerId, limits, serverNow, created, onCreate, onDismissReceipt, copyLink }: ComposerProps) {
   const [mode, setMode] = useState('files')
   const [tabPointerFocus, setTabPointerFocus] = useState(false)
   const [entries, setEntries] = useState<DraftEntry[]>([])
@@ -126,12 +126,14 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
   }, [])
 
   function draftEdited() {
+    onDismissReceipt()
     retryKey.current = null
     setInterruption(null)
     setError('')
   }
 
   function pasteEdited() {
+    onDismissReceipt()
     pasteRetryKey.current = null
     setError('')
   }
@@ -172,6 +174,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
     dragDepth.current = 0
     setDragging(false)
     if (draftLocked || readingFiles.current || activeOperation.current) return
+    onDismissReceipt()
     readingFiles.current = true
     setReading(true)
     try {
@@ -203,6 +206,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
   function openPicker(kind: 'file' | 'folder') {
     const input = kind === 'file' ? fileInput.current : folderInput.current
     if (!input) return
+    onDismissReceipt()
     input.value = ''
     input.click()
   }
@@ -381,7 +385,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
   }
 
   function newShare() {
-    onNewShare()
+    onDismissReceipt()
     requestAnimationFrame(() => filesTab.current?.focus())
   }
 

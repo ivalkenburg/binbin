@@ -62,11 +62,20 @@ export type UploadStatus =
   | { state: 'committed'; share: OwnedShare }
   | { state: 'receiving' | 'failed' | 'missing' | 'revoked' | 'expired' }
 
+function isHttpUrl(value: unknown): boolean {
+  if (typeof value !== 'string' || !/^https?:\/\//.test(value)) return false
+  try {
+    return Boolean(new URL(value).hostname)
+  } catch {
+    return false
+  }
+}
+
 export function isShareReceipt(value: unknown, kind: OwnedShare['kind']): value is OwnedShare {
   if (!value || typeof value !== 'object') return false
   const share = value as Partial<OwnedShare>
   return share.kind === kind && typeof share.id === 'string' && typeof share.title === 'string'
-    && typeof share.url === 'string' && /^https?:\/\//.test(share.url) && URL.canParse(share.url)
+    && isHttpUrl(share.url)
     && typeof share.createdAt === 'number' && typeof share.fileCount === 'number'
     && typeof share.totalBytes === 'number' && typeof share.lineCount === 'number'
     && typeof share.hasFolders === 'boolean' && typeof share.openCount === 'number'

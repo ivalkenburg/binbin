@@ -160,8 +160,10 @@ describe('upload reconciliation and discard validation', () => {
 })
 
 describe('sendFiles', () => {
-  it('builds manifest and file parts, reports progress and smoothed speed, and handles abort/timeout', async () => {
+  it('builds multipart data, reports progress, and handles upload outcomes without URL.canParse', async () => {
     vi.useFakeTimers({ toFake: ['performance'] })
+    const NativeURL = URL
+    vi.stubGlobal('URL', function URL(value: string) { return new NativeURL(value) })
     const instances: FakeXHR[] = []
     class FakeXHR {
       upload = new EventTarget()

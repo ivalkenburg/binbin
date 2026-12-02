@@ -144,10 +144,16 @@ export function scheduleExpiry(remaining: number, callback: () => void) {
   return () => clearTimeout(timer)
 }
 
+function isReservedStem(segment: string) {
+  const stem = segment.split('.')[0].replace(/ +$/, '').replace(/[a-z]/g, (char) => char.toUpperCase())
+  return /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])$/.test(stem)
+}
+
 export function pasteFilename(title: string) {
-  const clean = title.trim().replace(/[/\\]+/g, '-').replace(/^\.+|\.+$/g, '').trim()
+  const clean = title.trim().replace(/[\\/:<>"|?*]+/g, '-').replace(/^[. ]+|[. ]+$/g, '')
   if (!clean) return 'paste.txt'
-  return clean.includes('.') ? clean : clean + '.txt'
+  const safe = isReservedStem(clean) ? `paste-${clean}` : clean
+  return safe.includes('.') ? safe : safe + '.txt'
 }
 
 export function downloadBlob(blob: Blob, name: string) {
@@ -279,12 +285,10 @@ export function validateSelection(entries: DraftEntry[], limits: Limits): string
   let total = 0
   for (const { path, blob } of entries) {
     const segments = path.split('/')
-    const invalid = utf8Bytes(path) > 1024 || segments.length > 64 || segments.some((segment) => {
-      const stem = segment.split('.')[0].replace(/ +$/, '').replace(/[a-z]/g, (char) => char.toUpperCase())
-      return !segment || utf8Bytes(segment) > 255 || /[. ]$/.test(segment) ||
-        /[\\:<>"|?*\p{Cc}]/u.test(segment) ||
-        /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[0-9¹²³])$/.test(stem)
-    })
+    const invalid = utf8Bytes(path) > 1024 || segments.length > 64 || segments.some((segment) => (
+      !segment || utf8Bytes(segment) > 255 || /[. ]$/.test(segment) ||
+      /[\\:<>"|?*\p{Cc}]/u.test(segment) || isReservedStem(segment)
+    ))
     if (invalid) return `Rename “${path}”. The path contains an unsupported name or is too long.`
     const isFile = Boolean(blob)
     if (declared.has(path)) return `“${path}” is already in use. Remove one of the duplicate items.`

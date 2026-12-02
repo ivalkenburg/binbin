@@ -108,8 +108,13 @@ describe('formatting and path helpers', () => {
     expect(pasteFilename('notes')).toBe('notes.txt')
     expect(pasteFilename('config.yaml')).toBe('config.yaml')
     expect(pasteFilename('dir/sub\\file')).toBe('dir-sub-file.txt')
+    expect(pasteFilename('meeting 10:30?')).toBe('meeting 10-30-.txt')
     expect(pasteFilename('...')).toBe('paste.txt')
+    expect(pasteFilename(' . . . ')).toBe('paste.txt')
     expect(pasteFilename('  .hidden.  ')).toBe('hidden.txt')
+    expect(pasteFilename('CON')).toBe('paste-CON.txt')
+    expect(pasteFilename('nul.txt')).toBe('paste-nul.txt')
+    expect(pasteFilename('LPT³')).toBe('paste-LPT³.txt')
   })
 
   it('formats relative dates across ranges', () => {

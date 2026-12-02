@@ -1013,6 +1013,59 @@ async fn simultaneous_uploads_are_bounded_and_stalled_bodies_time_out() {
 }
 
 #[tokio::test]
+async fn disconnect_during_the_upload_claim_does_not_strand_the_retry_key() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let mut state = fixture.state.clone();
+    state.db = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(state.db.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let (commit_started, started) = tokio::sync::oneshot::channel();
+    let (resume, wait_for_resume) = std::sync::mpsc::channel();
+    let mut commit_started = Some(commit_started);
+    {
+        let mut connection = state.db.acquire().await.unwrap();
+        connection
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_commit_hook(move || {
+                if let Some(started) = commit_started.take()
+                    && started.send(()).is_ok()
+                {
+                    let _ = wait_for_resume.recv_timeout(std::time::Duration::from_secs(5));
+                }
+                true
+            });
+    }
+
+    let key = retry_key();
+    let body = Body::from(multipart(draft("claim.txt", 1), &[("file-0", b"x")]));
+    let upload = tokio::spawn(web::router(state).oneshot(upload_request(&owner, &key, body)));
+    let wait = std::time::Duration::from_secs(5);
+    tokio::time::timeout(wait, started).await.unwrap().unwrap();
+    upload.abort();
+    assert!(upload.await.unwrap_err().is_cancelled());
+    resume.send(()).unwrap();
+
+    let url = format!("/api/uploads/{key}");
+    tokio::time::timeout(wait, async {
+        loop {
+            let status = json_body(fixture.get(&url, Some(&owner)).await, StatusCode::OK).await;
+            if status["state"] == "committed" {
+                assert_eq!(status["share"]["title"], "claim.txt");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("upload did not finish after its request disconnected during the claim");
+}
+
+#[tokio::test]
 async fn disconnect_during_publication_still_returns_the_original_share_on_retry() {
     use std::time::Duration;
     use tokio::{sync::oneshot, time};

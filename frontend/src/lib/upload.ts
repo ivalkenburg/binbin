@@ -1,4 +1,4 @@
-import { ApiError, OWNER_HEADER, discardUpload, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
+import { ApiError, IDEMPOTENCY_HEADER, OWNER_HEADER, discardUpload, responseError, uploadStatus, type UploadStatus } from '@/lib/api'
 import { byteCount, type DraftEntry, type Expiry, type OwnedShare } from '@/lib/shares'
 
 export type Transfer = { phase: 'uploading' | 'saving'; loaded: number; total: number; percent: number }
@@ -55,7 +55,7 @@ export function sendFiles(ownerId: string, key: string, title: string, expiresIn
     xhr.addEventListener('timeout', () => reject(new ApiError('The upload timed out.', 'upload_timeout', true)))
     xhr.open('POST', '/api/shares/files')
     xhr.setRequestHeader(OWNER_HEADER, ownerId)
-    xhr.setRequestHeader('Idempotency-Key', key)
+    xhr.setRequestHeader(IDEMPOTENCY_HEADER, key)
     xhr.responseType = 'json'
     xhr.timeout = 32 * 60 * 1000
     xhr.send(body)

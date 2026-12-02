@@ -15,6 +15,7 @@ type ErrorPayload = { message?: string; code?: string; retryable?: boolean; path
 
 export const SESSION_RECHECK = 'binbin-session-recheck'
 export const OWNER_HEADER = 'x-binbin-owner'
+export const IDEMPOTENCY_HEADER = 'Idempotency-Key'
 
 export function responseError(status: number, body: ErrorPayload | null, recheck = true) {
   const message = status === 413 ? 'The request exceeds the server limit.' : 'The server could not complete the request.'
@@ -48,7 +49,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   })
 }
 
-function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string): RequestInit {
+function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string) {
   const headers = new Headers()
   if (ownerId) headers.set(OWNER_HEADER, ownerId)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
@@ -82,8 +83,11 @@ export function listShares(ownerId: string, query: string, kind: string, before:
   if (before) params.set('before', before)
   return request<SharePage>('/shares?' + params, { headers: { [OWNER_HEADER]: ownerId }, signal })
 }
-export const createPaste = (ownerId: string, title: string, text: string, language: Language, expiresIn: Expiry, signal?: AbortSignal) =>
-  request<OwnedShare>('/shares/pastes', { ...jsonOptions('POST', { title, text, language, expiresIn }, ownerId), signal })
+export function createPaste(ownerId: string, key: string, title: string, text: string, language: Language, expiresIn: Expiry, signal: AbortSignal) {
+  const options = jsonOptions('POST', { title, text, language, expiresIn }, ownerId)
+  options.headers.set(IDEMPOTENCY_HEADER, key)
+  return request<OwnedShare>('/shares/pastes', { ...options, signal })
+}
 export const getOwnedShare = (ownerId: string, id: string, signal: AbortSignal) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), { headers: { [OWNER_HEADER]: ownerId }, signal })
 export type ShareChanges = { title?: string; expiresIn?: Expiry }

@@ -280,6 +280,72 @@ async fn accounts_owner_isolation_and_public_pastes() {
 }
 
 #[tokio::test]
+async fn paste_retries_publish_once_and_a_revoked_key_cannot_republish() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let other = fixture.user("other").await;
+    let key = retry_key();
+    let publish = |cookie: &str, key: &str| {
+        request("POST", "/api/shares/pastes", Some(cookie))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("idempotency-key", key)
+            .body(Body::from(r#"{"text":"retry once","language":"text"}"#))
+            .unwrap()
+    };
+
+    let (a, b) = tokio::join!(
+        fixture.request(publish(&owner, &key)),
+        fixture.request(publish(&owner, &key)),
+    );
+    let (created, replay) = if a.status() == StatusCode::CREATED {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let created = json_body(created, StatusCode::CREATED).await;
+    let replay = json_body(replay, StatusCode::OK).await;
+    assert_eq!(created["url"], replay["url"]);
+    let independent = json_body(
+        fixture.request(publish(&other, &key)).await,
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_ne!(independent["url"], created["url"]);
+
+    let path = format!("/api/shares/{}", created["id"].as_str().unwrap());
+    let deleted = fixture
+        .request(
+            request("DELETE", &path, Some(&owner))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    let revoked = json_body(
+        fixture.request(publish(&owner, &key)).await,
+        StatusCode::GONE,
+    )
+    .await;
+    assert_eq!(revoked["code"], "paste_retry_revoked");
+
+    let old_time = db::now() - 25 * 60 * 60 * 1000;
+    let old_key = format!("{old_time}-{}", uuid::Uuid::new_v4());
+    sqlx::query("INSERT INTO paste_requests (owner_id, retry_key, key_time) SELECT id, ?, ? FROM users WHERE username = 'owner'")
+        .bind(&old_key)
+        .bind(old_time)
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    force_cleanup(&fixture).await;
+    let expired = json_body(
+        fixture.request(publish(&owner, &old_key)).await,
+        StatusCode::GONE,
+    )
+    .await;
+    assert_eq!(expired["code"], "paste_retry_expired");
+}
+
+#[tokio::test]
 async fn paste_limits_and_login_throttling() {
     let fixture = Fixture::new().await;
     let cookie = fixture.user("owner").await;

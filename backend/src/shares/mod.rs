@@ -15,6 +15,7 @@ macro_rules! live {
 pub mod download;
 mod manifest;
 pub mod preview;
+pub(crate) mod retry;
 pub mod upload;
 
 use std::time::Duration;
@@ -347,8 +348,12 @@ pub fn paste_route(config: &Config) -> MethodRouter<AppState> {
 async fn create_paste(
     State(state): State<AppState>,
     owner: User,
+    headers: HeaderMap,
     request: std::result::Result<Json<PasteDraft>, JsonRejection>,
 ) -> Result<(StatusCode, Json<OwnedShare>)> {
+    let retry_key = retry::header_key(&headers)?
+        .map(|key| retry::key_time(key).map(|time| (key, time)))
+        .transpose()?;
     let PasteDraft {
         title: input,
         text,
@@ -393,7 +398,44 @@ async fn create_paste(
     share.expires_at = expires_in.from(share.created_at);
     share.line_count = count_lines(&text);
     let text_bytes = text.len();
-    let mut tx = state.db.begin().await?;
+    let mut tx = if retry_key.is_some() {
+        // Serialize the key lookup and insert with other attempts for the same draft.
+        state.db.begin_with("BEGIN IMMEDIATE").await?
+    } else {
+        state.db.begin().await?
+    };
+    if let Some((key, time)) = retry_key {
+        let previous: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT share_id FROM paste_requests WHERE owner_id = ? AND retry_key = ?",
+        )
+        .bind(&owner.id)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(id) = previous {
+            tx.commit().await?;
+            if let Some(id) = id
+                && let Some(share) = find_owned(&state, &owner, &id).await?
+            {
+                return Ok((
+                    StatusCode::OK,
+                    Json(share.owned(&state.public_origin, db::now())),
+                ));
+            }
+            return Err(ApiError::new(
+                StatusCode::GONE,
+                "paste_retry_revoked",
+                "The original paste is no longer active. Try again to create a new link.",
+            ));
+        }
+        if !retry::key_is_current(time, db::now()) {
+            return Err(ApiError::new(
+                StatusCode::GONE,
+                "paste_retry_expired",
+                "This retry has expired. Check Active shares before creating another link.",
+            ));
+        }
+    }
     share.insert(&mut tx).await?;
     sqlx::query("INSERT INTO pastes(share_id, body, language) VALUES (?, ?, ?)")
         .bind(&share.id)
@@ -401,6 +443,15 @@ async fn create_paste(
         .bind(&language)
         .execute(&mut *tx)
         .await?;
+    if let Some((key, time)) = retry_key {
+        sqlx::query("INSERT INTO paste_requests (owner_id, retry_key, key_time, share_id) VALUES (?, ?, ?, ?)")
+            .bind(&owner.id)
+            .bind(key)
+            .bind(time)
+            .bind(&share.id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     tracing::info!(
         event = "share.created",

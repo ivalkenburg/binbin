@@ -67,6 +67,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
   const retryButton = useRef<HTMLButtonElement>(null)
   const cancelButton = useRef<HTMLButtonElement>(null)
   const retryKey = useRef<string>(null)
+  const pasteRetryKey = useRef<string>(null)
   const cancelUpload = useRef<() => void>(null)
   const activeOperation = useRef<AbortController>(null)
   const filesTab = useRef<HTMLButtonElement>(null)
@@ -127,6 +128,11 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
   function draftEdited() {
     retryKey.current = null
     setInterruption(null)
+    setError('')
+  }
+
+  function pasteEdited() {
+    pasteRetryKey.current = null
     setError('')
   }
 
@@ -210,6 +216,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
     setPasteTitle('')
     setExpiry('never')
     draftEdited()
+    pasteRetryKey.current = null
     setCopied(false)
     setExpanded(false)
     onCreate(share)
@@ -354,12 +361,17 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
     if (activeOperation.current) return
     const operation = new AbortController()
     activeOperation.current = operation
+    const key = pasteRetryKey.current ?? newRetryKey(serverNow())
+    pasteRetryKey.current = key
     setSavingPaste(true)
     try {
-      const share = await createPaste(ownerId, pasteTitle, paste, language, expiry, operation.signal)
+      const share = await createPaste(ownerId, key, pasteTitle, paste, language, expiry, operation.signal)
       if (!operation.signal.aborted) finish(share)
     } catch (error) {
       if (!operation.signal.aborted) {
+        if (error instanceof ApiError && ['paste_retry_expired', 'paste_retry_revoked'].includes(error.code)) {
+          pasteRetryKey.current = null
+        }
         setError(error instanceof Error ? error.message : 'Could not save your paste. Try again.')
       }
     } finally {
@@ -511,14 +523,14 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
         <TabsContent value="paste" className="composer-content paste-form">
           <div className="paste-bar">
             <label htmlFor="paste-text">Text or code</label>
-            <Select value={language} onValueChange={(value) => { setError(''); setLanguage(value as Language) }} disabled={busy}>
+            <Select value={language} onValueChange={(value) => { pasteEdited(); setLanguage(value as Language) }} disabled={busy}>
               <SelectTrigger aria-label="Language" size="sm"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {Object.entries(languages).map(([id, label]) => <SelectItem key={id} value={id}>{label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
-          <Textarea id="paste-text" value={paste} onChange={(event) => { setError(''); setPaste(event.target.value) }} placeholder="Paste your text or code here…" spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={busy} />
+          <Textarea id="paste-text" value={paste} onChange={(event) => { pasteEdited(); setPaste(event.target.value) }} placeholder="Paste your text or code here…" spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={busy} />
           <div className="paste-count">{pasteCount} {pasteCount === 1 ? 'line' : 'lines'}</div>
         </TabsContent>
       </Tabs>
@@ -529,12 +541,13 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onNewS
             draftEdited()
             setFileTitle(event.target.value)
           } else {
-            setError('')
+            pasteEdited()
             setPasteTitle(event.target.value)
           }
         }} disabled={draftLocked || reading} className="share-title-input" />
         <Select value={expiry} onValueChange={(value) => {
           draftEdited()
+          pasteRetryKey.current = null
           setExpiry(value as Expiry)
         }} disabled={draftLocked || reading}>
           <SelectTrigger aria-label="Link expires" title="Link expires" className="expiry-select">

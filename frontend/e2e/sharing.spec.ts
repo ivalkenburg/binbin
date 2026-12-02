@@ -305,6 +305,28 @@ test('reconciles an unreadable confirmation after the upload commits', async ({ 
   expect(attempts).toBe(1)
 })
 
+test('recovers the original paste link after losing its creation response', async ({ page }) => {
+  await signIn(page)
+  let original = ''
+  await page.route('**/api/shares/pastes', async (route) => {
+    const response = await route.fetch()
+    expect(response.status()).toBe(201)
+    original = (await response.json()).url
+    await route.abort()
+  }, { times: 1 })
+
+  const title = 'Paste with a lost response'
+  await page.getByRole('tab', { name: 'Paste text' }).click()
+  await page.getByLabel('Share name (optional)').fill(title)
+  await page.getByLabel('Text or code').fill('store these bytes once')
+  const create = page.getByRole('button', { name: 'Create link' })
+  await create.click()
+  await expect(page.getByRole('alert')).toContainText('Could not reach Binbin')
+  await create.click()
+  expect(await shareLink(page)).toBe(original)
+  await expect(page.getByRole('link', { name: title, exact: true })).toHaveCount(1)
+})
+
 test('starts each page of a long paste at the top', async ({ page }) => {
   await signIn(page, 'bob')
   const text = Array.from({ length: 2050 }, (_, i) => `Line ${i + 1}`).join('\r\n')

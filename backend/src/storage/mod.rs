@@ -14,7 +14,10 @@ use tokio::{
     sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, Semaphore, watch},
 };
 
-use crate::{db, shares::upload};
+use crate::{
+    db,
+    shares::{retry, upload},
+};
 
 const FREE_MARGIN: u64 = 64 * 1024 * 1024;
 
@@ -243,7 +246,11 @@ impl Storage {
             }
         }
         sqlx::query("DELETE FROM upload_requests WHERE state != 'receiving' AND key_time < ?")
-            .bind(now - upload::RETRY_WINDOW_MS)
+            .bind(now - retry::WINDOW_MS)
+            .execute(pool)
+            .await?;
+        sqlx::query("DELETE FROM paste_requests WHERE key_time < ?")
+            .bind(now - retry::WINDOW_MS)
             .execute(pool)
             .await?;
         sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")

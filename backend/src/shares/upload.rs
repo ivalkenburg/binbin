@@ -15,7 +15,6 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 use tracing::Instrument;
-use uuid::Uuid;
 
 use crate::{
     auth::User,
@@ -32,13 +31,12 @@ use crate::{
 use super::{
     OwnedShare, Share,
     manifest::{self, ENVELOPE_PER_ENTRY, Validated},
+    retry::{header_key, invalid_key, key_is_current, key_time},
 };
 
 const MAX_TIME: Duration = Duration::from_secs(30 * 60);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const STALE_AFTER_MS: i64 = MAX_TIME.as_millis() as i64 + 60_000;
-pub(crate) const RETRY_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-const FUTURE_SKEW_MS: i64 = 5 * 60 * 1000;
 
 pub fn route(config: &Config) -> MethodRouter<AppState> {
     let overhead = config.max_entries * (ENVELOPE_PER_ENTRY + 1024) + 32 * 1024;
@@ -57,26 +55,6 @@ pub enum Status {
     Committed { share: Box<OwnedShare> },
     Revoked,
     Expired,
-}
-
-fn key_time(key: &str) -> Result<i64> {
-    let (time, id) = key.split_once('-').ok_or_else(invalid_key)?;
-    if time.len() != 13
-        || !time.bytes().all(|b| b.is_ascii_digit())
-        || id.len() != 36
-        || Uuid::try_parse(id).is_err()
-    {
-        return Err(invalid_key());
-    }
-    time.parse().map_err(|_| invalid_key())
-}
-
-fn invalid_key() -> ApiError {
-    ApiError::invalid("Use a timestamped UUID as the upload retry key.")
-}
-
-fn key_is_current(time: i64, now: i64) -> bool {
-    (now - RETRY_WINDOW_MS..=now + FUTURE_SKEW_MS).contains(&time)
 }
 
 async fn status(state: &AppState, owner: &User, key: &str) -> Result<Status> {
@@ -199,10 +177,7 @@ async fn upload(
     owner: User,
     request: Request,
 ) -> Result<(StatusCode, Json<OwnedShare>)> {
-    let key = request
-        .headers()
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
+    let key = header_key(request.headers())?
         .ok_or_else(invalid_key)?
         .to_owned();
     let time = key_time(&key)?;

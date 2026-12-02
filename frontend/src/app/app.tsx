@@ -50,9 +50,10 @@ export function App() {
   }, [theme])
 
   useEffect(() => {
+    if (recipientRoute && loading) return
     document.title = recipientRoute ? (share?.title ?? 'Shared item') + ' · Binbin'
       : session === null ? 'Sign in · Binbin' : 'Binbin'
-  }, [share, session])
+  }, [share, session, loading])
 
   const refresh = useCallback(() => {
     currentLoad.current?.abort()

@@ -1557,7 +1557,85 @@ async fn archive_edge_cases_and_concurrency_limits() {
     let body = json_body(busy, StatusCode::TOO_MANY_REQUESTS).await;
     assert_eq!(body["code"], "archives_busy");
     assert_eq!(body["retryable"], true);
+
+    // HEAD on archive and file returns headers without streaming or acquiring an archive slot
+    let archive_head = fixture
+        .request(
+            request(
+                "HEAD",
+                &format!("{}/archive.zip", public_path(&share)),
+                None,
+            )
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await;
+    assert_eq!(archive_head.status(), StatusCode::OK);
+    assert_eq!(
+        archive_head.headers()[header::CONTENT_TYPE],
+        "application/zip"
+    );
+    assert!(
+        archive_head.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .contains("filename=\"a.txt.zip\"")
+    );
+    assert!(
+        to_bytes(archive_head.into_body(), 16)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     drop(permits);
+
+    let meta = json_body(
+        fixture.get(&public_path(&share), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let entry_id = meta["entries"][0]["id"].as_str().unwrap();
+    let file_path = format!("{}/files/{entry_id}", public_path(&share));
+    let file_head = fixture
+        .request(
+            request("HEAD", &file_path, None)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(file_head.status(), StatusCode::OK);
+    assert_eq!(
+        file_head.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(file_head.headers()[header::CONTENT_LENGTH], "1");
+    assert!(
+        to_bytes(file_head.into_body(), 16)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Download query variations
+    for (suffix, expect_attachment) in [
+        ("?download", true),
+        ("?download=true", true),
+        ("?download=TRUE", true),
+        ("?download=0", false),
+        ("?download=false", false),
+    ] {
+        let resp = fixture.get(&format!("{file_path}{suffix}"), None).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{suffix}");
+        let disp = resp.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap();
+        if expect_attachment {
+            assert!(disp.starts_with("attachment;"), "{suffix}: {disp}");
+        } else {
+            assert!(disp.starts_with("inline;"), "{suffix}: {disp}");
+        }
+        let _ = to_bytes(resp.into_body(), 16).await.unwrap();
+    }
 }
 
 #[tokio::test]

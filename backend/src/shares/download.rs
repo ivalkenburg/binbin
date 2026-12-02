@@ -11,7 +11,7 @@ use async_zip::{Compression, ZipEntryBuilder, base::write::ZipFileWriter};
 use axum::{
     body::Body,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use futures_lite::StreamExt;
@@ -151,6 +151,7 @@ pub(crate) async fn file(
     State(state): State<AppState>,
     Path((token, entry_id)): Path<(String, String)>,
     query: std::result::Result<Query<FileQuery>, QueryRejection>,
+    method: Method,
 ) -> Result<Response> {
     let Query(query) = query.map_err(|_| ApiError::invalid("Invalid file options."))?;
     let force_download = query.force_download();
@@ -167,13 +168,6 @@ pub(crate) async fn file(
         .file(&id, key)
         .await
         .map_err(ApiError::storage)?;
-    let stream = async_stream::stream! {
-        let _guard = guard;
-        let mut reader = ReaderStream::with_capacity(file, 64 * 1024);
-        while let Some(chunk) = reader.next().await {
-            yield chunk;
-        }
-    };
     let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
     let preview_type = if force_download {
         None
@@ -191,15 +185,29 @@ pub(crate) async fn file(
             HeaderValue::from_static("application/octet-stream"),
         ),
     };
-    tracing::info!(
-        event = "file.served",
-        share_id = %id,
-        entry_id = %entry.id,
-        disposition,
-        content_type = %content_type.to_str().expect("ASCII MIME type"),
-        bytes = entry.size,
-        "Served shared file"
-    );
+    let body = if method == Method::HEAD {
+        drop(file);
+        drop(guard);
+        Body::empty()
+    } else {
+        tracing::info!(
+            event = "file.served",
+            share_id = %id,
+            entry_id = %entry.id,
+            disposition,
+            content_type = %content_type.to_str().expect("ASCII MIME type"),
+            bytes = entry.size,
+            "Served shared file"
+        );
+        let stream = async_stream::stream! {
+            let _guard = guard;
+            let mut reader = ReaderStream::with_capacity(file, 64 * 1024);
+            while let Some(chunk) = reader.next().await {
+                yield chunk;
+            }
+        };
+        Body::from_stream(stream)
+    };
     let mut response = (
         [
             (header::CONTENT_TYPE, content_type),
@@ -209,7 +217,7 @@ pub(crate) async fn file(
             ),
             (header::CONTENT_LENGTH, HeaderValue::from(entry.size)),
         ],
-        Body::from_stream(stream),
+        body,
     )
         .into_response();
     if let Some(mime) = preview_type {
@@ -220,7 +228,37 @@ pub(crate) async fn file(
     Ok(response)
 }
 
-pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -> Result<Response> {
+pub async fn archive(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    method: Method,
+) -> Result<Response> {
+    if method == Method::HEAD {
+        let title: String = sqlx::query_scalar(concat!(
+            "SELECT title FROM shares WHERE token = ? AND kind = 'files' AND ",
+            live!()
+        ))
+        .bind(token)
+        .bind(db::now())
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(ApiError::missing)?;
+        let archive_name = archive_filename(&title);
+        return Ok((
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/zip"),
+                ),
+                (
+                    header::CONTENT_DISPOSITION,
+                    content_disposition("attachment", &archive_name),
+                ),
+            ],
+            Body::empty(),
+        )
+            .into_response());
+    }
     let (id, guard) = lock_share(&state, &token).await?;
     let slot = state
         .storage
@@ -242,7 +280,7 @@ pub async fn archive(State(state): State<AppState>, Path(token): Path<String>) -
         })?;
     let mut tx = state.db.begin().await?;
     let title: String = sqlx::query_scalar(concat!(
-        "SELECT title FROM shares WHERE id = ? AND token = ? AND ",
+        "SELECT title FROM shares WHERE id = ? AND token = ? AND kind = 'files' AND ",
         live!()
     ))
     .bind(&id)

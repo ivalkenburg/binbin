@@ -327,8 +327,8 @@ test('starts each page of a long paste at the top', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Next', exact: true })).toBeDisabled()
 })
 
-test('disables pagination and hides stale rows while a new query loads', async ({ page }) => {
-  await signIn(page, 'bob')
+async function seedPaginatedShares(page: Page, owner: string) {
+  await signIn(page, owner)
   const origin = new URL(page.url()).origin
   for (let i = 0; i < 41; i++) {
     const response = await page.request.post('/api/shares/pastes', {
@@ -338,6 +338,10 @@ test('disables pagination and hides stale rows while a new query loads', async (
     expect(response.status()).toBe(201)
   }
   await page.reload()
+}
+
+test('disables pagination and hides stale rows while a new query loads', async ({ page }) => {
+  await seedPaginatedShares(page, 'pagination-loading')
   const next = page.getByRole('button', { name: 'Next', exact: true })
   await expect(next).toBeEnabled()
   let release!: () => void
@@ -523,7 +527,7 @@ test('explains a missing session cookie after sign-in', async ({ page }) => {
 })
 
 test('preserves search focus after zero-result clears and keeps pagination on tab return', async ({ page }) => {
-  await signIn(page, 'bob')
+  await seedPaginatedShares(page, 'pagination-focus')
   const search = page.getByRole('searchbox', { name: 'Search shares' })
   await search.focus()
   await search.fill('no-such-share-xyz')

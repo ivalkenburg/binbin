@@ -53,33 +53,41 @@ pub(crate) fn is_reserved_stem(segment: &str) -> bool {
         .split('.')
         .next()
         .unwrap_or("")
-        .trim_end_matches(' ')
-        .to_ascii_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|suffix| {
-            matches!(
-                suffix,
-                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
+        .trim_end_matches(' ');
+    if !(3..=7).contains(&stem.len()) {
+        return false;
+    }
+    const FIXED: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    if FIXED.iter().any(|name| stem.eq_ignore_ascii_case(name)) {
+        return true;
+    }
+    stem.get(..3).is_some_and(|prefix| {
+        prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT")
+    }) && matches!(
+        &stem[3..],
+        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+    )
 }
 
 fn valid_path(path: &str) -> bool {
-    path.len() <= MAX_PATH_BYTES
-        && path.split('/').count() <= 64
-        && path.split('/').all(|segment| {
-            !segment.is_empty()
-                && segment.len() <= 255
-                && !segment.ends_with(['.', ' '])
-                && !segment.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
-                && !segment.chars().any(char::is_control)
-                && !is_reserved_stem(segment)
-        })
+    if path.len() > MAX_PATH_BYTES {
+        return false;
+    }
+    let mut segments = 0usize;
+    for segment in path.split('/') {
+        segments += 1;
+        if segments > 64
+            || segment.is_empty()
+            || segment.len() > 255
+            || segment.ends_with(['.', ' '])
+            || segment.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+            || segment.chars().any(char::is_control)
+            || is_reserved_stem(segment)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn register_portable_path(paths: &mut HashMap<String, String>, path: &str) -> Result<()> {
@@ -214,4 +222,58 @@ pub fn validate(config: &Config, bytes: &[u8]) -> Result<Validated> {
         expected,
         has_folders,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_reserved_stem, valid_path};
+
+    #[test]
+    fn detects_reserved_windows_stems_without_false_positives() {
+        for reserved in [
+            "CON",
+            "con.txt",
+            "nul .tar.gz",
+            "CONIN$",
+            "conout$.log",
+            "com0",
+            "COM9.txt",
+            "lpt¹",
+            "LPT³.doc",
+        ] {
+            assert!(is_reserved_stem(reserved), "expected reserved: {reserved}");
+        }
+        for allowed in [
+            "",
+            "a",
+            "con1",
+            "conın$",
+            "com10",
+            "😀",
+            "éé",
+            "README.md",
+            "console.log",
+        ] {
+            assert!(!is_reserved_stem(allowed), "expected allowed: {allowed}");
+        }
+    }
+
+    #[test]
+    fn validates_segment_count_lengths_and_characters() {
+        assert!(valid_path("a/b/c.txt"));
+        assert!(valid_path(
+            &"a/"
+                .repeat(63)
+                .chars()
+                .chain(std::iter::once('b'))
+                .collect::<String>()
+        ));
+        assert!(!valid_path(&format!("{}b", "a/".repeat(64))));
+        assert!(!valid_path(""));
+        assert!(!valid_path("a//b"));
+        assert!(!valid_path("a/trailing."));
+        assert!(!valid_path("a/trailing "));
+        assert!(!valid_path("a/bad\x07name"));
+        assert!(!valid_path(&"x".repeat(256)));
+    }
 }

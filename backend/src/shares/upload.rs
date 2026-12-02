@@ -220,8 +220,8 @@ async fn upload(
          ON CONFLICT(owner_id, retry_key) DO UPDATE SET state = 'receiving', object_key = excluded.object_key, started_at = excluded.started_at
          WHERE upload_requests.state = 'failed'",
     ).bind(&key).bind(time).bind(now).bind(&share.id).bind(&owner.id).execute(&mut *tx).await?;
-    tx.commit().await?;
     if claimed.rows_affected() == 0 {
+        tx.commit().await?;
         drop(guard);
         if !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM users WHERE id = ?)")
             .bind(&owner.id)
@@ -238,18 +238,18 @@ async fn upload(
         guard: Some(guard),
     };
 
-    tracing::info!(
-        event = "upload.started",
-        share_id = %share.id,
-        user_id = %owner.id,
-        "File upload started"
-    );
     let span = tracing::Span::current();
     tokio::spawn(
         async move {
-            // The request may disconnect during the filesystem rename or SQLite commit.
-            // Keep ownership of the attempt until that outcome is durable.
+            // The request can disconnect while SQLite is committing the claim or the share.
             let _slot = slot;
+            tx.commit().await?;
+            tracing::info!(
+                event = "upload.started",
+                share_id = %share.id,
+                user_id = %owner.id,
+                "File upload started"
+            );
             let received = receive(&state, &mut multipart, &share).await;
             let result = match received {
                 Ok(manifest) => publish(&state, &owner, &key, &mut share, manifest).await,

@@ -14,7 +14,8 @@ import {
   pasteStats, validateSelection, validateTitle, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
 } from '@/lib/shares'
 import { ApiError, createPaste } from '@/lib/api'
-import { discardUploadStatus, newRetryKey, reconcileUpload, sendFiles, type Transfer } from '@/lib/upload'
+import { discardUploadStatus, reconcileUpload, sendFiles, type Transfer } from '@/lib/upload'
+import { newRetryKey } from '@/lib/retry-key'
 
 type ComposerProps = {
   ownerId: string

@@ -3,7 +3,7 @@ import {
   droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, openLabel, parentPaths,
   pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection, validateTitle,
 } from './shares'
-import { newRetryKey } from './upload'
+import { newRetryKey } from './retry-key'
 
 const limits = { maxFileBytes: 4, maxEntries: 3, maxPasteBytes: 4 }
 

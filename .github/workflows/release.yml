@@ -111,17 +111,20 @@ jobs:
           [[ "$namespace" =~ ^[a-z0-9._-]+/[a-z0-9._/-]+$ ]]
           image="ghcr.io/$namespace"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          sources=()
           for arch in amd64 arm64; do
             docker image load -i "binbin-$arch.tar"
-            docker tag "binbin:$arch" "$image:$tag-$arch"
-            docker push "$image:$tag-$arch"
+            source="$image:arch-$arch-$tag"
+            docker tag "binbin:$arch" "$source"
+            docker push "$source"
+            sources+=("$source")
           done
           tags=(--tag "$image:$tag")
           latest_tag="$(git tag --list 'v*.*.*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
           if [[ "$tag" == "$latest_tag" ]]; then
             tags+=(--tag "$image:latest")
           fi
-          docker buildx imagetools create "${tags[@]}" "$image:$tag-amd64" "$image:$tag-arm64"
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
           docker buildx imagetools inspect "$image:$tag"
           if [[ "$tag" == "$latest_tag" ]]; then
             docker buildx imagetools inspect "$image:latest"

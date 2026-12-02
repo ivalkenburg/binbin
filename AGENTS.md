@@ -16,6 +16,3 @@ Use this runbook when asked to publish a version. [The release workflow](.github
    git tag -a "$tag" -m "Release $tag" HEAD
    git push --atomic origin main "refs/tags/$tag"
    ```
-
-4. Find the run with `gh run list --workflow release.yml --branch "$tag" --event push --json databaseId,headSha`. Set `run_id` to the `databaseId` whose `headSha` matches `git rev-parse "$tag^{commit}"`. Wait for `gh run watch "$run_id" --interval 10 --exit-status` to succeed. The publish job can spend several minutes downloading both image artifacts. For a failure, inspect `gh run view "$run_id" --log-failed` and retry transient failures with `gh run rerun "$run_id" --failed`.
-5. Verify the published release with `gh release view "$tag"`. Use the image name from its release notes with `docker buildx imagetools inspect` and confirm it contains `linux/amd64` and `linux/arm64`. For the newest stable release, verify that `:latest` points to the same digest. Report the GitHub release URL and the tagged image.

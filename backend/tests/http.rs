@@ -1906,6 +1906,36 @@ async fn valid_logins_do_not_self_lockout_and_failed_attempts_still_throttle() {
 }
 
 #[tokio::test]
+async fn password_concurrency_throttling_does_not_consume_user_attempt_budget() {
+    let fixture = Fixture::new().await;
+    let _ = fixture.user("alice").await;
+    let permits = fixture
+        .state
+        .auth
+        .passwords
+        .clone()
+        .acquire_many_owned(4)
+        .await
+        .unwrap();
+    for _ in 0..10 {
+        let busy = fixture
+            .json(
+                "POST",
+                "/api/login",
+                None,
+                json!({"username": "alice", "password": "test password"}),
+            )
+            .await;
+        let body = json_body(busy, StatusCode::TOO_MANY_REQUESTS).await;
+        assert_eq!(body["code"], "sign_in_rate_limited");
+        assert_eq!(body["retryable"], true);
+    }
+    drop(permits);
+    let cookie = fixture.login("alice", "test password").await;
+    assert!(!cookie.is_empty());
+}
+
+#[tokio::test]
 async fn request_logs_use_route_templates_and_skip_health_and_assets() {
     let fixture = Fixture::new().await;
     let output = tempfile::NamedTempFile::new().unwrap();

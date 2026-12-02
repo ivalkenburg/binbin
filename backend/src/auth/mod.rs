@@ -98,7 +98,7 @@ pub async fn set_password(db: &SqlitePool, name: &str, hash: String) -> anyhow::
 }
 
 pub struct Auth {
-    passwords: Arc<Semaphore>,
+    pub passwords: Arc<Semaphore>,
     attempts: Mutex<Attempts>,
     dummy_hash: String,
 }
@@ -271,14 +271,6 @@ pub async fn login(
         password,
     } = json(request)?;
     let name = username(&name).unwrap_or_default();
-    if let Err(error) = state.auth.permit_attempt(&name) {
-        tracing::warn!(
-            event = "auth.login_rate_limited",
-            username = %name,
-            "Sign-in rate limited"
-        );
-        return Err(error);
-    }
     let permit = state
         .auth
         .passwords
@@ -292,6 +284,14 @@ pub async fn login(
             );
             rate_limit()
         })?;
+    if let Err(error) = state.auth.permit_attempt(&name) {
+        tracing::warn!(
+            event = "auth.login_rate_limited",
+            username = %name,
+            "Sign-in rate limited"
+        );
+        return Err(error);
+    }
     let account: Option<Credentials> =
         sqlx::query_as("SELECT id, username, password_hash FROM users WHERE username = ?")
             .bind(&name)

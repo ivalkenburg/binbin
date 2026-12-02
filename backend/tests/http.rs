@@ -2474,6 +2474,55 @@ async fn rename_share_validates_updates_search_and_isolates_owners() {
 }
 
 #[tokio::test]
+async fn waiting_for_a_concurrent_write_cannot_revive_an_expired_share() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let share = json_body(
+        fixture
+            .json(
+                "POST",
+                "/api/shares/pastes",
+                Some(&owner),
+                json!({"text": "expires while the edit waits", "language": "text"}),
+            )
+            .await,
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = share["id"].as_str().unwrap();
+    let expires_at = db::now() + 500;
+    sqlx::query("UPDATE shares SET expires_at = ? WHERE id = ?")
+        .bind(expires_at)
+        .bind(id)
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    let writer = fixture
+        .state
+        .db
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .unwrap();
+    let route = format!("/api/shares/{id}");
+    let mut edit =
+        std::pin::pin!(fixture.json("PATCH", &route, Some(&owner), json!({"expiresIn": "never"}),));
+    let wait = std::time::Duration::from_millis((expires_at - db::now()).max(0) as u64 + 25);
+    assert!(tokio::time::timeout(wait, edit.as_mut()).await.is_err());
+
+    let public = public_path(&share);
+    assert_eq!(
+        fixture.get(&public, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    writer.rollback().await.unwrap();
+    assert_eq!(edit.await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        fixture.get(&public, None).await.status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn upgrading_v0_2_0_preserves_existing_share_links() {
     use sqlx::{Connection, SqliteConnection, migrate::Migrate, sqlite::SqliteConnectOptions};
 

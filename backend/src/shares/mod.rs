@@ -525,8 +525,10 @@ async fn update(
     if next_title.is_none() && expires_in.is_none() {
         return Err(ApiError::invalid("Choose a change to save."));
     }
+    // Sample the expiry clock after SQLite grants the write transaction.
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let now = db::now();
-    let mut updated: Vec<Share> = sqlx::query_as(concat!(
+    let share: Share = sqlx::query_as(concat!(
         "UPDATE shares SET title = coalesce(?, title), search_title = coalesce(?, search_title),
          expires_at = CASE WHEN ? THEN ? ELSE expires_at END
          WHERE id = ? AND owner_id = ? AND ",
@@ -541,9 +543,10 @@ async fn update(
     .bind(&id)
     .bind(&owner.id)
     .bind(now)
-    .fetch_all(&state.db)
-    .await?;
-    let share = updated.pop().ok_or_else(ApiError::missing)?;
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(ApiError::missing)?;
+    tx.commit().await?;
     tracing::info!(
         event = "share.updated",
         share_id = %share.id,

@@ -417,7 +417,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
 
   return (
     <form className="surface composer" aria-label="Create a share" onSubmit={submit}>
-      <Tabs value={mode} onValueChange={(value) => { setError(''); setMode(value) }}>
+      <Tabs value={mode} onValueChange={(value) => { onDismissReceipt(); setError(''); setMode(value) }}>
         <div className="composer-bar">
           <TabsList
             aria-label="Share type"

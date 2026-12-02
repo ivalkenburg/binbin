@@ -783,10 +783,9 @@ test('a late edit response cannot restore an older receipt expiry', async ({ pag
   }
 })
 
-for (const startDraft of [false, true]) test(startDraft
-  ? 'a delayed expiry extension leaves a new draft in view'
-  : 'a delayed expiry extension restores the ready receipt', async ({ page, context }) => {
-  const title = startDraft ? 'Receipt before a new draft' : 'Receipt with a deadline'
+for (const action of ['restore', 'edit', 'switch tabs'] as const) test(
+  `a delayed expiry extension respects the composer after ${action}`, async ({ page, context }) => {
+  const title = `Receipt before ${action}`
   const extendedTitle = `Extended ${title}`
   await page.clock.install()
   await signIn(page, 'carol')
@@ -817,14 +816,19 @@ for (const startDraft of [false, true]) test(startDraft
     await page.clock.fastForward(60 * 60_000 + 1000)
     await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveCount(0)
     const name = page.getByLabel('Share name (optional)')
-    if (startDraft) await name.fill('New file draft')
+    const paste = page.getByLabel('Text or code')
+    if (action === 'edit') await name.fill('New file draft')
+    if (action === 'switch tabs') {
+      await page.getByRole('tab', { name: 'Paste text' }).click()
+      await paste.focus()
+    }
     const refreshed = page.waitForResponse((response) => /\/api\/shares\/[^/]+$/.test(response.url()))
     release()
     await (await refreshed).finished()
-    if (startDraft) {
+    if (action !== 'restore') {
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-      await expect(name).toHaveValue('New file draft')
-      await expect(name).toBeFocused()
+      if (action === 'edit') await expect(name).toHaveValue('New file draft')
+      await expect(action === 'edit' ? name : paste).toBeFocused()
     } else {
       await expect(page.locator('.receipt-heading p')).toHaveText(extendedTitle)
       await expect(page.getByRole('textbox', { name: 'Share link' })).toHaveValue(url)

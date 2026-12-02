@@ -1969,6 +1969,57 @@ async fn upload_multipart_future_skew_and_literal_search_edge_cases() {
 }
 
 #[tokio::test]
+async fn share_search_paginates_with_the_same_kind_and_expiry_filters_as_the_total() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let now = db::now();
+    let expires = now + 60_000;
+    for (index, kind, title, expiry) in [
+        (1, "paste", "Sample first", Some(expires)),
+        (2, "paste", "Sample last", None),
+        (3, "files", "Sample files", Some(expires - 30_000)),
+        (4, "paste", "Other", Some(expires - 30_000)),
+        (5, "paste", "Sample expired", Some(now - 1)),
+    ] {
+        sqlx::query(
+            "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, expires_at)
+             SELECT ?, id, ?, ?, lower(?), ?, ?, ? FROM users WHERE username = 'owner'",
+        )
+        .bind(format!("{index:032x}"))
+        .bind(format!("fixture-{index}"))
+        .bind(title)
+        .bind(title)
+        .bind(kind)
+        .bind(now - index)
+        .bind(expiry)
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    }
+
+    let path = "/api/shares?kind=paste&q=SAMPLE&limit=1";
+    let first = json_body(fixture.get(path, Some(&owner)).await, StatusCode::OK).await;
+    let next = first["next"].as_str().unwrap();
+    let last = json_body(
+        fixture
+            .get(&format!("{path}&before={next}"), Some(&owner))
+            .await,
+        StatusCode::OK,
+    )
+    .await;
+    for (page, title) in [(&first, "Sample first"), (&last, "Sample last")] {
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["title"], title);
+        assert_eq!(
+            page["nextExpiryInMs"].as_i64().unwrap() + page["serverTime"].as_i64().unwrap(),
+            expires
+        );
+    }
+    assert!(last["next"].is_null());
+}
+
+#[tokio::test]
 async fn valid_logins_do_not_self_lockout_and_failed_attempts_still_throttle() {
     let fixture = Fixture::new().await;
     let _ = fixture.user("alice").await;

@@ -30,7 +30,7 @@ use axum::{
     routing::{MethodRouter, get, post},
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Sqlite, Transaction};
+use sqlx::{QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
 
 use crate::{
@@ -185,6 +185,34 @@ fn remaining_ms(deadline: i64, now: i64) -> i64 {
     (deadline - now).max(0)
 }
 
+fn filtered_shares<'a>(
+    columns: &'static str,
+    owner: &'a str,
+    kind: Option<&'a str>,
+    search: &'a str,
+    now: i64,
+) -> QueryBuilder<'a, Sqlite> {
+    let mut query = QueryBuilder::new("SELECT ");
+    query
+        .push(columns)
+        .push(" FROM shares WHERE owner_id = ")
+        .push_bind(owner);
+    if let Some(kind) = kind {
+        query.push(" AND kind = ").push_bind(kind);
+    }
+    if !search.is_empty() {
+        query
+            .push(" AND instr(search_title, ")
+            .push_bind(search)
+            .push(") > 0");
+    }
+    query
+        .push(" AND (expires_at IS NULL OR expires_at > ")
+        .push_bind(now)
+        .push(")");
+    query
+}
+
 pub async fn list(
     State(state): State<AppState>,
     owner: User,
@@ -217,91 +245,24 @@ pub async fn list(
     let search = query.q.trim().to_lowercase();
     let now = db::now();
     let mut tx = state.db.begin().await?;
-    let (total, next_expiry): (i64, Option<i64>) = if search.is_empty() {
-        if let Some(kind) = kind {
-            sqlx::query_as(concat!(
-                "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND kind = ? AND ",
-                live!()
-            ))
-            .bind(&owner.id)
-            .bind(kind)
-            .bind(now)
+    let (total, next_expiry): (i64, Option<i64>) =
+        filtered_shares("count(*), min(expires_at)", &owner.id, kind, &search, now)
+            .build_query_as()
             .fetch_one(&mut *tx)
-            .await?
-        } else {
-            sqlx::query_as(concat!(
-                "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND ",
-                live!()
-            ))
-            .bind(&owner.id)
-            .bind(now)
-            .fetch_one(&mut *tx)
-            .await?
-        }
-    } else {
-        sqlx::query_as(concat!(
-            "SELECT count(*), min(expires_at) FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ",
-            live!()
-        ))
-        .bind(&owner.id)
-        .bind(kind)
-        .bind(kind)
-        .bind(&search)
-        .bind(now)
-        .fetch_one(&mut *tx)
-        .await?
-    };
+            .await?;
     let mut shares: Vec<Share> = if total == 0 {
         Vec::new()
-    } else if search.is_empty() {
-        if let Some(kind) = kind {
-            sqlx::query_as(concat!(
-                "SELECT ",
-                share_columns!(),
-                " FROM shares WHERE owner_id = ? AND kind = ? AND ",
-                live!(),
-                " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
-            ))
-            .bind(&owner.id)
-            .bind(kind)
-            .bind(now)
-            .bind(time)
-            .bind(id)
-            .bind(query.limit + 1)
-            .fetch_all(&mut *tx)
-            .await?
-        } else {
-            sqlx::query_as(concat!(
-                "SELECT ",
-                share_columns!(),
-                " FROM shares WHERE owner_id = ? AND ",
-                live!(),
-                " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
-            ))
-            .bind(&owner.id)
-            .bind(now)
-            .bind(time)
-            .bind(id)
-            .bind(query.limit + 1)
-            .fetch_all(&mut *tx)
-            .await?
-        }
     } else {
-        sqlx::query_as(concat!(
-            "SELECT ", share_columns!(),
-            " FROM shares WHERE owner_id = ? AND (? IS NULL OR kind = ?) AND instr(search_title, ?) > 0 AND ", live!(),
-            " AND (created_at, id) < (?, ?) ORDER BY created_at DESC, id DESC LIMIT ?"
-        ))
-        .bind(&owner.id)
-        .bind(kind)
-        .bind(kind)
-        .bind(&search)
-        .bind(now)
-        .bind(time)
-        .bind(id)
-        .bind(query.limit + 1)
-        .fetch_all(&mut *tx)
-        .await?
+        filtered_shares(share_columns!(), &owner.id, kind, &search, now)
+            .push(" AND (created_at, id) < (")
+            .push_bind(time)
+            .push(", ")
+            .push_bind(id)
+            .push(") ORDER BY created_at DESC, id DESC LIMIT ")
+            .push_bind(query.limit + 1)
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await?
     };
     tx.commit().await?;
     let more = shares.len() > query.limit as usize;

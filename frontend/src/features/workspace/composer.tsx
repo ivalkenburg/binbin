@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
   ArrowUpFromLine, Check, ChevronDown, ChevronUp, Clock, Code2, Copy, ExternalLink,
   File, Folder, Link2, Plus, UploadCloud, X,
@@ -34,6 +34,11 @@ type Interruption = {
 
 const transferLabel = (phase: Transfer['phase'] | undefined, checking: boolean) =>
   checking ? 'Checking upload status…' : phase === 'saving' ? 'Saving share…' : 'Uploading files…'
+
+function stagedEntries(entries: DraftEntry[]) {
+  const foldersWithChildren = new Set(entries.flatMap(({ path }) => parentPaths(path)))
+  return entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
+}
 
 export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyLink }: ComposerProps) {
   const [mode, setMode] = useState('files')
@@ -73,9 +78,12 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
   const titleValidation = validateTitle(mode === 'files' ? fileTitle : pasteTitle)
   const validation = titleValidation || (mode === 'files' ? fileValidation
     : pasteBytes > limits.maxPasteBytes ? `The paste exceeds ${formatSize(limits.maxPasteBytes)}.` : '')
+  const setFolderInput = useCallback((element: HTMLInputElement | null) => {
+    folderInput.current = element
+    element?.setAttribute('webkitdirectory', '')
+  }, [])
   const { staged, selectionLabel, selectedBytes } = useMemo(() => {
-    const foldersWithChildren = new Set(entries.flatMap(({ path }) => parentPaths(path)))
-    const staged = entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
+    const staged = stagedEntries(entries)
     const count = entries.filter((entry) => entry.blob).length
     const emptyFolders = staged.length - count
     const selectionLabel = emptyFolders
@@ -173,9 +181,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
     draftEdited()
     const next = entries.filter((entry) => entry.path !== path)
     setEntries(next)
-    const foldersWithChildren = new Set(next.flatMap((entry) => parentPaths(entry.path)))
-    const nextStaged = next.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
-    if (nextStaged.length <= 3) setExpanded(false)
+    if (stagedEntries(next).length <= 3) setExpanded(false)
   }
 
   function pickFiles(files: FileList | null) {
@@ -411,7 +417,7 @@ export function Composer({ ownerId, limits, created, onCreate, onNewShare, copyL
         </div>
         <TabsContent value="files" className="composer-content">
           <input ref={fileInput} type="file" multiple hidden aria-label="Select files" onChange={(event) => pickFiles(event.target.files)} />
-          <input ref={(element) => { folderInput.current = element; element?.setAttribute('webkitdirectory', '') }} type="file" multiple hidden aria-label="Select a folder" onChange={(event) => pickFiles(event.target.files)} />
+          <input ref={setFolderInput} type="file" multiple hidden aria-label="Select a folder" onChange={(event) => pickFiles(event.target.files)} />
           <div
             className="drop-area"
             data-dragging={dragging}

@@ -277,12 +277,19 @@ export function validateTitle(title: string): string {
   return ''
 }
 
+export const portablePathKey = (path: string) => caseFold(path.normalize('NFD')).normalize('NFD')
+
+export function isPortablePathSegment(segment: string): boolean {
+  return Boolean(segment) && utf8Bytes(segment) <= 255 && !/[. ]$/.test(segment)
+    && !/[\\/:<>"|?*\p{Cc}]/u.test(segment) && !isReservedStem(segment)
+}
+
 export function validateSelection(entries: DraftEntry[], limits: Limits): string {
   const paths = new Map<string, string>()
   const declared = new Map<string, boolean>()
   const folders = new Set<string>()
   const register = (candidate: string) => {
-    const key = caseFold(candidate.normalize('NFD')).normalize('NFD')
+    const key = portablePathKey(candidate)
     const previous = paths.get(key)
     if (previous !== undefined && previous !== candidate) {
       return `“${candidate}” conflicts with “${previous}” when extracting a ZIP. Rename one of them.`
@@ -293,10 +300,7 @@ export function validateSelection(entries: DraftEntry[], limits: Limits): string
   let total = 0
   for (const { path, blob } of entries) {
     const segments = path.split('/')
-    const invalid = utf8Bytes(path) > 1024 || segments.length > 64 || segments.some((segment) => (
-      !segment || utf8Bytes(segment) > 255 || /[. ]$/.test(segment) ||
-      /[\\:<>"|?*\p{Cc}]/u.test(segment) || isReservedStem(segment)
-    ))
+    const invalid = utf8Bytes(path) > 1024 || segments.length > 64 || segments.some((segment) => !isPortablePathSegment(segment))
     if (invalid) return `Rename “${path}”. The path contains an unsupported name or is too long.`
     const isFile = Boolean(blob)
     if (declared.has(path)) return `“${path}” is already in use. Remove one of the duplicate items.`

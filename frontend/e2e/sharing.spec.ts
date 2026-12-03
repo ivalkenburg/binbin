@@ -403,6 +403,48 @@ async function seedPaginatedShares(page: Page, owner: string) {
   await page.reload()
 }
 
+test('pastes clipboard images, assigns distinct names, and uploads a renamed image', async ({ page, context }) => {
+  await signIn(page)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.evaluate(async () => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const image = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not create clipboard image.')))
+    })
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })])
+  })
+  const title = page.getByLabel('Share name (optional)')
+  await title.focus()
+  await page.keyboard.press('ControlOrMeta+V')
+  const staged = page.getByRole('region', { name: 'Selected items' })
+  await expect(staged).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Upload files' }).focus()
+  await page.keyboard.press('ControlOrMeta+V')
+  await expect(staged.getByText('1 file', { exact: false })).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+V')
+  await expect(staged.getByRole('listitem')).toHaveCount(2)
+  const renameButtons = staged.getByRole('button', { name: /^Rename / })
+  const firstName = (await renameButtons.first().getAttribute('aria-label'))!.slice('Rename '.length)
+  const secondName = (await renameButtons.last().getAttribute('aria-label'))!.slice('Rename '.length)
+  expect(firstName).not.toEqual(secondName)
+  await renameButtons.first().click()
+  const filename = staged.getByRole('textbox', { name: 'Filename' })
+  await expect(filename).toBeFocused()
+  await filename.fill(secondName.toUpperCase())
+  await filename.press('Enter')
+  await expect(page.getByRole('alert')).toContainText('already in use')
+  await filename.fill('Screenshot for review.png')
+  await filename.press('Enter')
+  await expect(staged.getByRole('button', { name: 'Rename Screenshot for review.png' })).toBeFocused()
+  await page.getByRole('button', { name: 'Create link' }).click()
+  await page.goto(await shareLink(page))
+  const download = page.getByRole('link', { name: 'Download Screenshot for review.png' })
+  const image = await page.request.get((await download.getAttribute('href'))!)
+  expect(image.ok()).toBe(true)
+  expect((await image.body()).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+})
+
 test('keeps the table and pagination in place while a new query loads', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ reducedMotion: 'reduce' })

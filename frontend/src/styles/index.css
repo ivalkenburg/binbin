@@ -283,6 +283,7 @@ h1 {
 }
 .staged-files li > svg { flex: 0 0 auto; color: var(--file-ink); }
 .staged-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.staged-name-input { height: 29px; font-size: inherit; }
 .staged-size { flex-shrink: 0; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .middot { margin-inline: 2px; }
 

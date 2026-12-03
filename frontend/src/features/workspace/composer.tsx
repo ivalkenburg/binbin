@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import {
   ArrowUpFromLine, Check, ChevronDown, ChevronUp, Clock, Code2, Copy, ExternalLink,
-  File, Folder, Link2, Plus, UploadCloud, X,
+  File, Folder, Link2, Pencil, Plus, UploadCloud, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,8 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, languages, parentPaths,
-  pasteStats, validateSelection, validateTitle, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
+  byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, isPortablePathSegment, languages, parentPaths,
+  pasteStats, portablePathKey, validateSelection, validateTitle, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
 } from '@/lib/shares'
 import { ApiError, createPaste } from '@/lib/api'
 import { discardUploadStatus, reconcileUpload, sendFiles, type Transfer } from '@/lib/upload'
@@ -34,18 +34,46 @@ type Interruption = {
   keepDraft?: boolean
 }
 
+type SelectedEntry = DraftEntry & { pasted?: true }
+
 const transferLabel = (phase: Transfer['phase'] | undefined, checking: boolean) =>
   checking ? 'Checking upload status…' : phase === 'saving' ? 'Saving share…' : 'Uploading files…'
 
-function stagedEntries(entries: DraftEntry[]) {
+function stagedEntries(entries: SelectedEntry[]) {
   const foldersWithChildren = new Set(entries.flatMap(({ path }) => parentPaths(path)))
   return entries.filter((entry) => entry.blob || !foldersWithChildren.has(entry.path))
+}
+
+function rootNames(entries: SelectedEntry[]) {
+  return new Set(entries.map(({ path }) => portablePathKey(path.split('/')[0])))
+}
+
+function clipboardEntries(images: File[], entries: SelectedEntry[]): SelectedEntry[] {
+  const taken = rootNames(entries)
+  return images.map((blob) => {
+    const subtype = /^image\/([a-z0-9-]+)/i.exec(blob.type)?.[1] ?? 'img'
+    const extension = subtype === 'jpeg' ? 'jpg' : subtype
+    const fallback = `image.${extension}`
+    const name = isPortablePathSegment(blob.name) ? blob.name : fallback
+    const dot = name.lastIndexOf('.')
+    const stem = dot > 0 ? name.slice(0, dot) : name
+    const suffix = dot > 0 ? name.slice(dot) : ''
+    let path = name
+    for (let count = 2; taken.has(portablePathKey(path)); count++) {
+      path = `${stem}-${count}${suffix}`
+      if (!isPortablePathSegment(path)) path = `image-${count}.${extension}`
+    }
+    taken.add(portablePathKey(path))
+    return { path, blob, pasted: true }
+  })
 }
 
 export function Composer({ ownerId, limits, serverNow, created, onCreate, onDismissReceipt, copyLink }: ComposerProps) {
   const [mode, setMode] = useState('files')
   const [tabPointerFocus, setTabPointerFocus] = useState(false)
-  const [entries, setEntries] = useState<DraftEntry[]>([])
+  const [entries, setEntries] = useState<SelectedEntry[]>([])
+  const [rename, setRename] = useState<{ path: string; name: string; error?: string } | null>(null)
+  const [clipboardNotice, setClipboardNotice] = useState('')
   const [paste, setPaste] = useState('')
   const [language, setLanguage] = useState<Language>('text')
   const [fileTitle, setFileTitle] = useState('')
@@ -61,6 +89,8 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
   const [expanded, setExpanded] = useState(false)
   const [error, setError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
+  const form = useRef<HTMLFormElement>(null)
+  const focusRename = useRef<string>(null)
   const folderInput = useRef<HTMLInputElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const focusDraft = useRef(false)
@@ -97,6 +127,30 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
   }, [entries])
   const visibleItems = expanded ? staged : staged.slice(0, 3)
   const createdId = created?.id
+
+  const pasteImage = useEffectEvent((event: ClipboardEvent) => {
+    if (created || mode !== 'files' || draftLocked || readingFiles.current || activeOperation.current) return
+    const target = event.target
+    if (!(target instanceof Element) || (target !== document.body && !form.current?.contains(target))) return
+    if (target.closest('input, textarea, select, [contenteditable]') || event.defaultPrevented) return
+    const clipboard = event.clipboardData
+    if (!clipboard) return
+    const files = clipboard.files.length ? Array.from(clipboard.files)
+      : Array.from(clipboard.items, (item) => item.getAsFile()).filter((file) => file !== null)
+    const images = files.filter(({ type }) => /^image\/.+/.test(type))
+    if (!images.length) return
+    event.preventDefault()
+    const next = clipboardEntries(images, entries)
+    addEntries(next)
+    if (staged.length + next.length > 3) setExpanded(true)
+    setClipboardNotice(next.length === 1 ? `Added ${next[0].path}.` : `Added ${fileLabel(next.length)} from the clipboard.`)
+  })
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pasteImage(event)
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [])
 
   useEffect(() => {
     if (!transferring) return
@@ -140,7 +194,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
     setError('')
   }
 
-  function addEntries(next: DraftEntry[]) {
+  function addEntries(next: SelectedEntry[]) {
     setError('')
     if (!next.length) {
       setError('No files were found. Choose files or another folder.')
@@ -191,9 +245,35 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
 
   function removeEntry(path: string) {
     draftEdited()
+    if (rename?.path === path) setRename(null)
     const next = entries.filter((entry) => entry.path !== path)
     setEntries(next)
     if (stagedEntries(next).length <= 3) setExpanded(false)
+  }
+
+  function closeRename(path: string) {
+    focusRename.current = path
+    setRename(null)
+  }
+
+  function saveName() {
+    if (!rename || draftLocked || readingFiles.current || activeOperation.current) return
+    const { name, path } = rename
+    if (name === path) {
+      closeRename(path)
+      return
+    }
+    if (!isPortablePathSegment(name)) {
+      setRename({ ...rename, error: 'Enter a valid filename without slashes or unsupported characters.' })
+      return
+    }
+    if (rootNames(entries.filter((entry) => entry.path !== path)).has(portablePathKey(name))) {
+      setRename({ ...rename, error: `“${name}” is already in use. Choose another filename.` })
+      return
+    }
+    draftEdited()
+    setEntries(entries.map((entry) => entry.path === path ? { ...entry, path: name } : entry))
+    closeRename(name)
   }
 
   function pickFiles(files: FileList | null) {
@@ -215,6 +295,8 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
 
   function finish(share: OwnedShare) {
     setEntries([])
+    setRename(null)
+    setClipboardNotice('')
     setPaste('')
     setLanguage('text')
     setMode('files')
@@ -349,7 +431,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (busy || reading || validation) return
+    if (busy || reading || validation || (mode === 'files' && rename)) return
     setError('')
     if (mode === 'files') {
       if (!entries.length) {
@@ -416,8 +498,8 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
   }
 
   return (
-    <form className="surface composer" aria-label="Create a share" onSubmit={submit}>
-      <Tabs value={mode} onValueChange={(value) => { onDismissReceipt(); setError(''); setMode(value) }}>
+    <form ref={form} className="surface composer" aria-label="Create a share" onSubmit={submit}>
+      <Tabs value={mode} onValueChange={(value) => { onDismissReceipt(); setError(''); setRename(null); setMode(value) }}>
         <div className="composer-bar">
           <TabsList
             aria-label="Share type"
@@ -461,7 +543,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
             {!entries.length && <div className="upload-illustration" aria-hidden="true"><div><ArrowUpFromLine size={25} strokeWidth={1.8} /></div></div>}
             <div className="drop-text">
               <p>{reading ? 'Reading dropped items…' : dragging ? 'Drop to add to your share' : entries.length ? 'Add more files or folders' : 'Drag and drop files or a folder'}</p>
-              {!entries.length && <span>Files stay organized in their original folders.</span>}
+              {!entries.length && <span>You can also paste an image from your clipboard.</span>}
             </div>
             <div className="drop-actions">
               <Button variant="outline" type="button" disabled={draftLocked || reading} onClick={() => openPicker('file')}>
@@ -472,24 +554,48 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
               </Button>
             </div>
           </div>
+          <p className="sr-only" role="status">{clipboardNotice}</p>
           {entries.length > 0 && (
             <section className="staged-files" aria-label="Selected items">
               <div className="staged-header">
                 <span>{selectionLabel} <span className="middot">·</span> {formatSize(selectedBytes)}</span>
-                <Button type="button" variant="ghost" size="sm" onClick={() => { setEntries([]); setExpanded(false); draftEdited() }} disabled={draftLocked || reading}>Clear all</Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => { setEntries([]); setRename(null); setClipboardNotice(''); setExpanded(false); draftEdited() }} disabled={draftLocked || reading}>Clear all</Button>
               </div>
               <ul>
-                {visibleItems.map(({ path, blob }) => (
+                {visibleItems.map(({ path, blob, pasted }) => (
                   <li key={path}>
                     {blob ? <File size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
-                    <span className="staged-name" title={path}>{path}</span>
-                    <span className="staged-size">{blob ? formatSize(blob.size) : 'Folder'}</span>
-                    <Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove ${path}`} onClick={() => removeEntry(path)} disabled={draftLocked || reading}><X /></Button>
+                    {rename?.path === path ? (
+                      <>
+                        <Input className="staged-name staged-name-input" aria-label="Filename" aria-invalid={Boolean(rename.error)} autoFocus
+                          value={rename.name} onFocus={(event) => event.target.select()} onChange={(event) => setRename({ path, name: event.target.value })}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); saveName() }
+                            if (event.key === 'Escape') { event.preventDefault(); closeRename(path) }
+                          }} />
+                        <Button type="button" size="icon-sm" variant="ghost" aria-label="Save filename" title="Save filename" onClick={saveName} disabled={draftLocked || reading}><Check /></Button>
+                        <Button type="button" size="icon-sm" variant="ghost" aria-label="Cancel rename" title="Cancel rename" onClick={() => closeRename(path)}><X /></Button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="staged-name" title={path}>{path}</span>
+                        <span className="staged-size">{blob ? formatSize(blob.size) : 'Folder'}</span>
+                        {pasted && <Button type="button" size="icon-sm" variant="ghost" aria-label={`Rename ${path}`} title="Rename file"
+                          ref={(button) => {
+                            if (button && focusRename.current === path) {
+                              focusRename.current = null
+                              button.focus()
+                            }
+                          }}
+                          onClick={() => setRename({ path, name: path })} disabled={draftLocked || reading}><Pencil /></Button>}
+                        <Button type="button" size="icon-sm" variant="ghost" aria-label={`Remove ${path}`} onClick={() => removeEntry(path)} disabled={draftLocked || reading}><X /></Button>
+                      </>
+                    )}
                   </li>
                 ))}
               </ul>
               {staged.length > 3 && (
-                <Button type="button" variant="ghost" size="sm" className="w-full" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                <Button type="button" variant="ghost" size="sm" className="w-full" aria-expanded={expanded} onClick={() => { setExpanded(!expanded); setRename(null) }}>
                   {expanded ? <ChevronUp /> : <ChevronDown />}
                   {expanded ? 'Show fewer items' : `Show all ${staged.length} items`}
                 </Button>
@@ -543,7 +649,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
           <div className="paste-count">{pasteCount} {pasteCount === 1 ? 'line' : 'lines'}</div>
         </TabsContent>
       </Tabs>
-      {(validation || error) && <p className="action-error" role="alert">{validation || error}</p>}
+      {(rename?.error || validation || error) && <p className="action-error" role="alert">{rename?.error || validation || error}</p>}
       <div className="composer-foot">
         <Input ref={titleInput} aria-label="Share name (optional)" placeholder="Share name (optional)" value={mode === 'files' ? fileTitle : pasteTitle} onChange={(event) => {
           if (mode === 'files') {
@@ -569,7 +675,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
             ))}
           </SelectContent>
         </Select>
-        <Button type="submit" disabled={busy || reading || Boolean(validation) || (mode === 'files' && Boolean(interruption) && interruption?.action !== 'edit')} className="create-button">
+        <Button type="submit" disabled={busy || reading || Boolean(validation) || (mode === 'files' && (Boolean(rename) || (Boolean(interruption) && interruption?.action !== 'edit')))} className="create-button">
           {busy ? <UploadCloud /> : <Link2 />} {busy ? 'Creating link…' : 'Create link'}
         </Button>
       </div>

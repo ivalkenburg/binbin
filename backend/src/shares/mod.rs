@@ -30,6 +30,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodRouter, get, post},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Sqlite, Transaction};
 use uuid::Uuid;
@@ -163,9 +164,91 @@ pub struct ListQuery {
     #[serde(default)]
     q: String,
     kind: Option<String>,
+    #[serde(default)]
+    sort: ShareSort,
     before: Option<String>,
     #[serde(default = "page_size")]
     limit: u32,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum ShareSort {
+    #[default]
+    Newest,
+    Oldest,
+    NameAsc,
+    NameDesc,
+    ExpiringSoon,
+    LastOpened,
+    MostOpened,
+}
+
+impl ShareSort {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Newest | Self::Oldest => "created_at",
+            Self::NameAsc | Self::NameDesc => "search_title",
+            Self::ExpiringSoon => "coalesce(expires_at, 9223372036854775807)",
+            Self::LastOpened => "coalesce(last_opened_at, 0)",
+            Self::MostOpened => "open_count",
+        }
+    }
+
+    fn ascending(self) -> bool {
+        matches!(self, Self::Oldest | Self::NameAsc | Self::ExpiringSoon)
+    }
+
+    fn position(self, share: &Share) -> String {
+        match self {
+            Self::Newest | Self::Oldest => share.created_at.to_string(),
+            Self::NameAsc | Self::NameDesc => URL_SAFE_NO_PAD.encode(share.title.to_lowercase()),
+            Self::ExpiringSoon => share.expires_at.unwrap_or(i64::MAX).to_string(),
+            Self::LastOpened => share.last_opened_at.unwrap_or_default().to_string(),
+            Self::MostOpened => share.open_count.to_string(),
+        }
+    }
+
+    fn apply<'a>(
+        self,
+        query: &mut QueryBuilder<'a, Sqlite>,
+        before: Option<&'a str>,
+    ) -> Result<()> {
+        let column = self.column();
+        let (direction, comparison) = if self.ascending() {
+            (" ASC", ") > (")
+        } else {
+            (" DESC", ") < (")
+        };
+        if let Some(before) = before {
+            let invalid = || ApiError::invalid("Invalid page cursor.");
+            let (position, id) = before.rsplit_once(':').ok_or_else(invalid)?;
+            let id = Uuid::try_parse(id)
+                .map_err(|_| invalid())?
+                .simple()
+                .to_string();
+            query
+                .push(" AND (")
+                .push(column)
+                .push(", id")
+                .push(comparison);
+            if matches!(self, Self::NameAsc | Self::NameDesc) {
+                let position = URL_SAFE_NO_PAD.decode(position).map_err(|_| invalid())?;
+                query.push_bind(String::from_utf8(position).map_err(|_| invalid())?);
+            } else {
+                query.push_bind(position.parse::<i64>().map_err(|_| invalid())?);
+            }
+            query.push(", ").push_bind(id).push(")");
+        }
+        // Use the share ID to break ties in every order, including case-insensitive names.
+        query
+            .push(" ORDER BY ")
+            .push(column)
+            .push(direction)
+            .push(", id")
+            .push(direction);
+        Ok(())
+    }
 }
 
 fn page_size() -> u32 {
@@ -226,25 +309,11 @@ pub async fn list(
     {
         return Err(ApiError::invalid("Invalid search options."));
     }
-    let (time, id) = match query
-        .before
-        .as_deref()
-        .and_then(|cursor| cursor.split_once(':'))
-    {
-        Some((time, id)) => (
-            time.parse()
-                .map_err(|_| ApiError::invalid("Invalid page cursor."))?,
-            Uuid::try_parse(id)
-                .map_err(|_| ApiError::invalid("Invalid page cursor."))?
-                .simple()
-                .to_string(),
-        ),
-        None if query.before.is_none() => (i64::MAX, String::new()),
-        _ => return Err(ApiError::invalid("Invalid page cursor.")),
-    };
     let kind = query.kind.as_deref();
     let search = query.q.trim().to_lowercase();
     let now = db::now();
+    let mut list = filtered_shares(share_columns!(), &owner.id, kind, &search, now);
+    query.sort.apply(&mut list, query.before.as_deref())?;
     let mut tx = state.db.begin().await?;
     let (total, next_expiry): (i64, Option<i64>) =
         filtered_shares("count(*), min(expires_at)", &owner.id, kind, &search, now)
@@ -254,12 +323,7 @@ pub async fn list(
     let mut shares: Vec<Share> = if total == 0 {
         Vec::new()
     } else {
-        filtered_shares(share_columns!(), &owner.id, kind, &search, now)
-            .push(" AND (created_at, id) < (")
-            .push_bind(time)
-            .push(", ")
-            .push_bind(id)
-            .push(") ORDER BY created_at DESC, id DESC LIMIT ")
+        list.push(" LIMIT ")
             .push_bind(query.limit + 1)
             .build_query_as()
             .fetch_all(&mut *tx)
@@ -271,7 +335,7 @@ pub async fn list(
     let next = shares
         .last()
         .filter(|_| more)
-        .map(|share| format!("{}:{}", share.created_at, share.id));
+        .map(|share| format!("{}:{}", query.sort.position(share), share.id));
     let server_time = db::now();
     Ok(Json(Page {
         items: shares

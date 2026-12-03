@@ -35,7 +35,7 @@ const env = {
   BINBIN_LOG_FORMAT: 'json',
   RUST_LOG: 'binbin=info',
 }
-for (const name of ['alice', 'bob', 'carol', 'pagination-focus', 'pagination-loading']) {
+for (const name of ['alice', 'bob', 'carol', 'pagination-focus', 'pagination-loading', 'pagination-sort']) {
   execFileSync(backend, ['user', 'add', name, '--password-stdin'], { env, input: 'playwright-password\n' })
 }
 child = spawn(backend, ['serve'], { env, stdio: ['ignore', 'pipe', 'inherit'] })

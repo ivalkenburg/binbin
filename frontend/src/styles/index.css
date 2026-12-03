@@ -361,7 +361,7 @@ h1 {
 @keyframes receipt-in { from { translate: 0 6px; } to { translate: 0; } }
 
 .share-section { margin-top: 30px; }
-.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
+.section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; }
 .section-heading h2 { display: flex; align-items: center; gap: 9px; font-size: 20px; font-weight: 650; letter-spacing: -.027em; line-height: 1.2; }
 
 .section-heading h2 span {
@@ -430,6 +430,7 @@ h1 {
 .search-field svg { position: absolute; z-index: 1; top: 10px; left: 10px; color: var(--muted-foreground); pointer-events: none; }
 .search-field input { padding-left: 33px; background: var(--card); }
 .share-filters [data-slot="select-trigger"] { background: var(--card); white-space: nowrap; }
+.share-filters .share-sort { width: 158px; }
 .table-empty { display: grid; min-height: 150px; place-content: center; justify-items: center; gap: 6px; padding: 17px; color: var(--muted-foreground); text-align: center; }
 .table-empty strong { color: var(--foreground); }
 
@@ -552,8 +553,8 @@ h1 {
   .share-title-input { width: 100%; }
   .share-section { margin-top: 24px; }
   .section-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
-  .share-filters { width: 100%; }
-  .search-field { flex: 1; width: auto; }
+  .share-filters { width: 100%; flex-wrap: wrap; }
+  .search-field { flex: 1 1 115px; width: auto; }
   .shares-table .share-details-col, .shares-table .share-activity-col, .shares-table .share-date-col { display: none; }
   .shares-table .share-actions-col { width: 78px; padding-right: 7px; }
   .shares-table td:first-child, .shares-table th:first-child { padding-left: 11px; }
@@ -569,6 +570,10 @@ h1 {
   .recipient-type { width: 43px; height: 43px; }
   .tree-row { --tree-step: 8px; --tree-indent: 11px; padding-inline-end: 6px; }
   .tree-size { font-size: 11px; }
+}
+
+@media (max-width: 420px) {
+  .search-field { flex-basis: 100%; }
 }
 
 @media (max-width: 340px) {

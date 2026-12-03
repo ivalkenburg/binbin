@@ -58,6 +58,7 @@ function jsonOptions(method: 'POST' | 'PATCH', body?: unknown, ownerId?: string)
 
 export type Session = { userId: string; username: string; limits: Limits; serverNow: () => number }
 export type SharePage = { items: OwnedShare[]; total: number; next: string | null; nextExpiryInMs: number | null; serverTime: number }
+export type ShareSort = 'newest' | 'oldest' | 'name-asc' | 'name-desc' | 'expiring-soon' | 'last-opened' | 'most-opened'
 export type UploadStatus =
   | { state: 'committed'; share: OwnedShare }
   | { state: 'receiving' | 'failed' | 'missing' | 'revoked' | 'expired' }
@@ -99,9 +100,10 @@ export async function login(username: string, password: string) {
 }
 
 export const logout = (ownerId: string) => request<void>('/logout', jsonOptions('POST', undefined, ownerId))
-export function listShares(ownerId: string, query: string, kind: string, before: string | null, signal: AbortSignal) {
+export function listShares(ownerId: string, query: string, kind: string, sort: ShareSort, before: string | null, signal: AbortSignal) {
   const params = new URLSearchParams({ q: query.trim() })
   if (kind !== 'all') params.set('kind', kind)
+  if (sort !== 'newest') params.set('sort', sort)
   if (before) params.set('before', before)
   return request<SharePage>('/shares?' + params, { headers: { [OWNER_HEADER]: ownerId }, signal })
 }

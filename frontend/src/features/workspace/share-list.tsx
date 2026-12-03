@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Archive, Clock, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
+import { Archive, ArrowDownUp, Clock, Code2, Copy, Ellipsis, ExternalLink, File, Files, Folder, Pencil, Search, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LoadingIndicator } from '@/components/ui/loading-indicator'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -7,7 +7,17 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, scheduleExpiry, type OwnedShare } from '@/lib/shares'
-import { listShares, type SharePage } from '@/lib/api'
+import { listShares, type SharePage, type ShareSort } from '@/lib/api'
+
+const sortLabels: Record<ShareSort, string> = {
+  newest: 'Newest first',
+  oldest: 'Oldest first',
+  'name-asc': 'Name A–Z',
+  'name-desc': 'Name Z–A',
+  'expiring-soon': 'Expiring soonest',
+  'last-opened': 'Last opened',
+  'most-opened': 'Most opened',
+}
 
 type ShareListProps = {
   ownerId: string
@@ -21,6 +31,7 @@ type ShareListProps = {
 export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDelete }: ShareListProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('all')
+  const [sort, setSort] = useState<ShareSort>('newest')
   const [settled, setSettled] = useState<{
     queryKey: string; fetchKey: string; snapshot?: { page: SharePage; receivedAt: number }; error?: string
   }>()
@@ -30,7 +41,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
   const search = query.trim()
   const stack = cursors.version === version ? cursors.items : []
   const cursor = stack.at(-1) ?? null
-  const queryKey = JSON.stringify([search, filter, cursor])
+  const queryKey = JSON.stringify([search, filter, sort, cursor])
   const fetchKey = JSON.stringify([queryKey, version, reload, refreshToken])
   const result = settled?.queryKey === queryKey ? settled : undefined
   const { snapshot, error } = result ?? {}
@@ -46,7 +57,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
     const controller = new AbortController()
     const delay = window.setTimeout(async () => {
       try {
-        const page = await listShares(ownerId, search, filter, cursor, controller.signal)
+        const page = await listShares(ownerId, search, filter, sort, cursor, controller.signal)
         if (controller.signal.aborted) return
         if (cursor && !page.items.length) {
           setCursors({ version, items: [] })
@@ -67,7 +78,7 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
       }
     }, search && !cursor ? 150 : 0)
     return () => { controller.abort(); window.clearTimeout(delay) }
-  }, [ownerId, search, filter, cursor, version, queryKey, fetchKey])
+  }, [ownerId, search, filter, sort, cursor, version, queryKey, fetchKey])
 
   useEffect(() => {
     if (snapshot?.page.nextExpiryInMs == null) return
@@ -100,6 +111,12 @@ export function ShareList({ ownerId, version, refreshToken, onCopy, onEdit, onDe
               <SelectItem value="all">All types</SelectItem>
               <SelectItem value="files">Files</SelectItem>
               <SelectItem value="paste">Pastes</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={sort} onValueChange={(value) => { setSort(value as ShareSort); navigate([]) }}>
+            <SelectTrigger aria-label="Sort shares" className="share-sort"><ArrowDownUp /><SelectValue /></SelectTrigger>
+            <SelectContent position="popper" align="end">
+              {Object.entries(sortLabels).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>

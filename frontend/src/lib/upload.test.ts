@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, SESSION_RECHECK, deleteShare, fileHref, loadSession, logout, rawHref, responseError, zipHref } from './api'
+import {
+  ApiError, OWNER_HEADER, SESSION_RECHECK, createPaste, deleteShare, fileHref, isShareReceipt, listShares, loadSession, logout,
+  rawHref, responseError, zipHref,
+} from './api'
 import { discardUploadStatus, reconcileUpload, sendFiles, type Transfer } from './upload'
 
 const validShare = {
@@ -95,6 +98,50 @@ describe('api helpers', () => {
       code: 'storage_unavailable',
       retryable: true,
     })
+  })
+
+  it('omits default list options and sends the owner header', async () => {
+    const fetch = vi.fn(async () => Response.json({ items: [], total: 0, next: null, nextExpiryInMs: null, serverTime: 1 }))
+    vi.stubGlobal('fetch', fetch)
+    const signal = new AbortController().signal
+    await listShares('owner-1', '  notes ', 'all', 'newest', null, signal)
+    await listShares('owner-1', '', 'paste', 'name-desc', 'bmFtZQ:abc', signal)
+    const calls = fetch.mock.calls as unknown as [string, RequestInit][]
+    expect(calls.map(([url]) => url)).toEqual([
+      '/api/shares?q=notes',
+      '/api/shares?q=&kind=paste&sort=name-desc&before=bmFtZQ%3Aabc',
+    ])
+    expect(new Headers(calls[0][1].headers).get(OWNER_HEADER)).toBe('owner-1')
+  })
+
+  it('accepts only complete share receipts of the expected kind', () => {
+    expect(isShareReceipt(validShare, 'files')).toBe(true)
+    expect(isShareReceipt({ ...validShare, expiresAt: 1, expiresInMs: 0, lastOpenedAt: 2 }, 'files')).toBe(true)
+    expect(isShareReceipt(validShare, 'paste')).toBe(false)
+    for (const broken of [
+      null,
+      'share',
+      { ...validShare, url: 'javascript:alert(1)' },
+      { ...validShare, url: 'https://' },
+      { ...validShare, openCount: undefined },
+      { ...validShare, expiresAt: '1' },
+      { ...validShare, lastOpenedAt: undefined },
+    ]) {
+      expect(isShareReceipt(broken, 'files')).toBe(false)
+    }
+  })
+
+  it('rejects a paste confirmation that is not a paste receipt', async () => {
+    const fetch = vi.fn(async () => Response.json(validShare, { status: 201 }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(createPaste('owner-1', 'key-1', '', 'text', 'text', 'never', new AbortController().signal))
+      .rejects.toMatchObject({ code: 'paste_confirmation_unreadable', retryable: true })
+    const [, options] = fetch.mock.calls[0] as unknown as [string, RequestInit]
+    expect(new Headers(options.headers).get('Idempotency-Key')).toBe('key-1')
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...validShare, kind: 'paste' }, { status: 201 })))
+    await expect(createPaste('owner-1', 'key-1', '', 'text', 'text', 'never', new AbortController().signal))
+      .resolves.toMatchObject({ kind: 'paste' })
   })
 })
 

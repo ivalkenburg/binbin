@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, lineLabel, openLabel, parentPaths,
+  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, isPortablePathSegment, lineLabel, openLabel, parentPaths,
   pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection, validateTitle,
 } from './shares'
 import { newRetryKey } from './retry-key'
@@ -63,6 +63,15 @@ describe('draft validation', () => {
       { path: 'parent/child.txt', blob: new Blob(['b']) },
       { path: 'parent', blob: new Blob(['a']) },
     ], roomy)).toContain('blocking')
+  })
+
+  it('accepts only portable single path segments', () => {
+    for (const valid of ['photo.png', 'Über.txt', '😀', '.env', 'con1', 'x'.repeat(255)]) {
+      expect(isPortablePathSegment(valid), valid).toBe(true)
+    }
+    for (const invalid of ['', 'a/b', 'a\\b', 'name.', 'name ', 'a:b', 'tab\t', 'NUL.txt', 'lpt¹', 'x'.repeat(256), 'é'.repeat(128)]) {
+      expect(isPortablePathSegment(invalid), invalid).toBe(false)
+    }
   })
 
   it('flags case and normalization collisions before creating an archive', () => {

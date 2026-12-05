@@ -39,7 +39,7 @@ Link previews in chat apps show the share's name and a short summary, such as th
 
 Choose when a link expires before creating it: after 1 hour, 1 day, 7 days, 30 days, or never. An expired link stops working immediately, and Binbin's cleanup worker deletes the share and its files shortly afterward.
 
-Active shares shows how many times each link was opened and when it was last opened. Opening the public page or a paste's raw text counts. Your own visits while signed in do not. Use the actions menu to edit a share's name or expiry. Its existing link continues to work.
+Active shares shows how many times each link was opened and when it was last opened. Opening the public page or a paste's raw text counts. Your own visits while signed in do not. Sort the list by creation date, name, expiry, or opens. Use the actions menu to edit a share's name or expiry. Its existing link continues to work.
 
 ### Configure HTTPS
 

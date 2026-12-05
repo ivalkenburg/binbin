@@ -448,11 +448,12 @@ async fn create_paste(
     ) {
         return Err(ApiError::invalid("Unknown paste language."));
     }
+    // The text has a non-blank first line after trimming.
     let fallback: String = text
         .trim()
         .split(['\r', '\n'])
         .next()
-        .unwrap_or("Paste")
+        .unwrap_or_default()
         .chars()
         .take(60)
         .collect();

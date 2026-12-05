@@ -379,12 +379,12 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result
         {
             check_owner(&headers, &user)?;
         }
-        let mut users: Vec<String> =
+        let user_id: Option<String> =
             sqlx::query_scalar("DELETE FROM sessions WHERE digest = ? RETURNING user_id")
                 .bind(digest(value))
-                .fetch_all(&state.db)
+                .fetch_optional(&state.db)
                 .await?;
-        if let Some(user_id) = users.pop() {
+        if let Some(user_id) = user_id {
             tracing::info!(event = "auth.logout", %user_id, "Revoked session");
         }
     }

@@ -2139,6 +2139,92 @@ async fn share_search_paginates_with_the_same_kind_and_expiry_filters_as_the_tot
 }
 
 #[tokio::test]
+async fn every_share_sort_paginates_in_a_stable_order() {
+    let fixture = Fixture::new().await;
+    let owner = fixture.user("owner").await;
+    let now = db::now();
+    for (index, title, expiry, opens, last_opened) in [
+        (1, "beta", Some(now + 3_000), 5, Some(now - 50)),
+        (2, "Alpha", None, 0, None),
+        (3, "alpha", Some(now + 1_000), 2, Some(now - 10)),
+        (4, "Gamma", Some(now + 2_000), 5, None),
+        (5, "delta", None, 1, Some(now - 30)),
+    ] {
+        sqlx::query(
+            "INSERT INTO shares (id, owner_id, token, title, search_title, kind, created_at, expires_at, open_count, last_opened_at)
+             SELECT ?, id, ?, ?, lower(?), 'paste', ?, ?, ?, ? FROM users WHERE username = 'owner'",
+        )
+        .bind(format!("{index:032x}"))
+        .bind(format!("fixture-{index}"))
+        .bind(title)
+        .bind(title)
+        .bind(now - index)
+        .bind(expiry)
+        .bind(opens)
+        .bind(last_opened)
+        .execute(&fixture.state.db)
+        .await
+        .unwrap();
+    }
+
+    // Ties fall back to the share ID in the same direction as the sort.
+    for (sort, expected) in [
+        ("newest", [1, 2, 3, 4, 5]),
+        ("oldest", [5, 4, 3, 2, 1]),
+        ("name-asc", [2, 3, 1, 5, 4]),
+        ("name-desc", [4, 5, 1, 3, 2]),
+        ("expiring-soon", [3, 4, 1, 2, 5]),
+        ("last-opened", [3, 5, 1, 4, 2]),
+        ("most-opened", [4, 1, 3, 5, 2]),
+    ] {
+        let expected: Vec<String> = expected.iter().map(|id| format!("{id:032x}")).collect();
+        for limit in [1, 2] {
+            let mut seen = Vec::new();
+            let mut before: Option<String> = None;
+            loop {
+                let mut path = format!("/api/shares?sort={sort}&limit={limit}");
+                if let Some(cursor) = &before {
+                    path.push_str(&format!("&before={cursor}"));
+                }
+                let page = json_body(fixture.get(&path, Some(&owner)).await, StatusCode::OK).await;
+                assert_eq!(page["total"], 5, "{sort}");
+                seen.extend(
+                    page["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item["id"].as_str().unwrap().to_owned()),
+                );
+                match page["next"].as_str() {
+                    Some(next) => before = Some(next.to_owned()),
+                    None => break,
+                }
+            }
+            assert_eq!(seen, expected, "{sort} with limit {limit}");
+        }
+    }
+
+    let id = format!("{:032x}", 1);
+    for path in [
+        "/api/shares?sort=random".to_owned(),
+        format!("/api/shares?sort=name-asc&before=%25%25:{id}"),
+        format!("/api/shares?sort=most-opened&before=many:{id}"),
+        "/api/shares?before=1:not-a-uuid".to_owned(),
+        "/api/shares?before=1".to_owned(),
+    ] {
+        assert_eq!(
+            json_body(
+                fixture.get(&path, Some(&owner)).await,
+                StatusCode::BAD_REQUEST
+            )
+            .await["code"],
+            "invalid_request",
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn valid_logins_do_not_self_lockout_and_failed_attempts_still_throttle() {
     let fixture = Fixture::new().await;
     let _ = fixture.user("alice").await;

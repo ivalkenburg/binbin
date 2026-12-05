@@ -172,14 +172,23 @@ test('uploads with a skewed clock and downloads nested Unicode files from the tr
   try {
     const reader = await recipient.newPage()
     await reader.goto(url)
+    const treeRowBorders = () => reader.locator('.recipient-panel .tree-row').evaluateAll((rows) =>
+      rows.map((row) => {
+        const style = getComputedStyle(row)
+        return [style.borderTopWidth, style.borderBottomWidth]
+      }),
+    )
     await expect(reader.getByRole('heading', { name: 'handoff' })).toBeVisible()
+    expect(await treeRowBorders()).toEqual([['0px', '0px'], ['1px', '0px'], ['1px', '0px']])
     await reader.getByRole('button', { name: 'assets' }).click()
     await reader.getByRole('button', { name: '子' }).click()
     const root = reader.getByRole('button', { name: 'handoff', exact: true })
     const fileLink = reader.getByRole('link', { name: 'Download handoff/assets/子/café.txt' })
     await expect(fileLink).toBeVisible()
+    expect(await treeRowBorders()).toEqual([['0px', '0px'], ['1px', '0px'], ['1px', '0px'], ['1px', '0px'], ['1px', '0px']])
     await root.click()
     await expect(fileLink).toHaveCount(0)
+    expect(await treeRowBorders()).toEqual([['0px', '0px']])
     await root.click()
     await expect(fileLink).toBeVisible()
     const attachment = reader.waitForEvent('download')

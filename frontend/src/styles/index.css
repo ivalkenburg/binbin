@@ -467,11 +467,10 @@ h1 {
   gap: 8px;
   padding: 4px 12px;
   padding-inline-start: calc(var(--tree-indent) + var(--tree-depth) * var(--tree-step));
-  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
   text-align: left;
 }
-.file-tree > li:last-child.file-row, .file-tree > li:last-child > .folder-row[aria-expanded="false"], .file-tree > li:last-child > .tree-empty { border-bottom-color: transparent; }
-.file-tree .file-tree > li:last-child.file-row, .file-tree .file-tree > li:last-child > .folder-row[aria-expanded="false"], .file-tree .file-tree > li:last-child > .tree-empty { border-bottom-color: var(--border); }
+.recipient-panel > .file-tree > li:first-child.file-row, .recipient-panel > .file-tree > li:first-child > .folder-row { border-top: 0; }
 .folder-row:hover, .file-row:hover { background: var(--drop); }
 .folder-row:focus-visible { outline-offset: -3px; }
 .folder-row svg, .tree-file-name svg { flex: 0 0 auto; }

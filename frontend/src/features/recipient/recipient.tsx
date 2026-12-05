@@ -2,7 +2,7 @@ import { useMemo, useState, type CSSProperties } from 'react'
 import { ArrowDownToLine, ChevronRight, Code2, Copy, Download, File, FileText, Folder, FolderOpen, Link2Off } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LoadingIndicator } from '@/components/ui/loading-indicator'
-import { fileLabel, formatSize, indexPaste, languages, pasteFilename, pastePage, downloadBlob, type ShareEntry, type FileShare, type PasteShare, type PublicShare } from '@/lib/shares'
+import { fileLabel, formatSize, indexPaste, lineLabel, languages, pasteFilename, pastePage, downloadBlob, type ShareEntry, type FileShare, type PasteShare, type PublicShare } from '@/lib/shares'
 import { fileHref, rawHref, zipHref } from '@/lib/api'
 
 type FileNode = { path: string; name: string; file: ShareEntry }
@@ -167,7 +167,7 @@ function SharedPaste({ share, copy, token }: { share: PasteShare; copy: (text: s
         <span className="recipient-type paste-type"><Code2 size={26} /></span>
         <div>
           <h1>{share.title}</h1>
-          <p>{languageLabel} <span className="middot">·</span> {count} {count === 1 ? 'line' : 'lines'}</p>
+          <p>{languageLabel} <span className="middot">·</span> {lineLabel(count)}</p>
         </div>
         <Button className="recipient-primary" onClick={() => copy(share.text, 'Text copied')}><Copy /> Copy text</Button>
       </div>

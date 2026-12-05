@@ -6,7 +6,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { expiresIn, expiresSoon, fileLabel, formatSize, openLabel, relativeDate, scheduleExpiry, type OwnedShare } from '@/lib/shares'
+import { expiresIn, expiresSoon, fileLabel, formatSize, lineLabel, openLabel, relativeDate, scheduleExpiry, type OwnedShare } from '@/lib/shares'
 import { listShares, type SharePage, type ShareSort } from '@/lib/api'
 
 const sortLabels: Record<ShareSort, string> = {
@@ -186,9 +186,8 @@ function ShareRow({ share, now, onCopy, onEdit, onDelete }: {
   const folder = !paste && share.hasFolders
   const type = paste ? 'Paste' : folder ? 'Folder' : share.fileCount === 1 ? 'File' : 'Files'
   const Icon = paste ? Code2 : folder ? Folder : type === 'Files' ? Files : File
-  const lines = share.lineCount
   const details = paste
-    ? lines + (lines === 1 ? ' line' : ' lines')
+    ? lineLabel(share.lineCount)
     : `${fileLabel(share.fileCount)} · ${formatSize(share.totalBytes)}`
   const date = new Date(share.createdAt)
   const relative = relativeDate(share.createdAt, now)

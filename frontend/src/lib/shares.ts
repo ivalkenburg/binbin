@@ -62,6 +62,10 @@ export function fileLabel(count: number) {
   return count + (count === 1 ? ' file' : ' files')
 }
 
+export function lineLabel(count: number) {
+  return count + (count === 1 ? ' line' : ' lines')
+}
+
 const sizeFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
 const dateFormatter = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
 const SIZE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB'] as const

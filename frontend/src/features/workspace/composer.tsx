@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import {
-  byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, isPortablePathSegment, languages, parentPaths,
+  byteCount, droppedEntries, expiries, fileLabel, filesToEntries, formatSize, isPortablePathSegment, languages, lineLabel, parentPaths,
   pasteStats, portablePathKey, validateSelection, validateTitle, type DraftEntry, type Expiry, type Language, type Limits, type OwnedShare,
 } from '@/lib/shares'
 import { ApiError, createPaste } from '@/lib/api'
@@ -646,7 +646,7 @@ export function Composer({ ownerId, limits, serverNow, created, onCreate, onDism
             </Select>
           </div>
           <Textarea id="paste-text" value={paste} onChange={(event) => { pasteEdited(); setPaste(event.target.value) }} placeholder="Paste your text or code here…" spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={busy} />
-          <div className="paste-count">{pasteCount} {pasteCount === 1 ? 'line' : 'lines'}</div>
+          <div className="paste-count">{lineLabel(pasteCount)}</div>
         </TabsContent>
       </Tabs>
       {(rename?.error || validation || error) && <p className="action-error" role="alert">{rename?.error || validation || error}</p>}

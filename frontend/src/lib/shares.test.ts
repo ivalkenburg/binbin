@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
-  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, openLabel, parentPaths,
+  droppedEntries, expiresIn, expiresSoon, fileLabel, filesToEntries, formatSize, indexPaste, lineLabel, openLabel, parentPaths,
   pasteFilename, pastePage, pasteStats, relativeDate, scheduleExpiry, utf8Bytes, validateSelection, validateTitle,
 } from './shares'
 import { newRetryKey } from './retry-key'
@@ -108,6 +108,8 @@ describe('formatting and path helpers', () => {
     expect(openLabel(0)).toBe('0 opens')
     expect(openLabel(1)).toBe('1 open')
     expect(openLabel(2)).toBe('2 opens')
+    expect(lineLabel(1)).toBe('1 line')
+    expect(lineLabel(3)).toBe('3 lines')
     expect(parentPaths('root.txt')).toEqual([])
     expect(parentPaths('a/b/c.txt')).toEqual(['a/b', 'a'])
     expect(pasteFilename('notes')).toBe('notes.txt')

@@ -373,21 +373,7 @@ pub async fn archive(
         .fetch_optional(&state.db)
         .await?
         .ok_or_else(ApiError::missing)?;
-        let archive_name = archive_filename(&title);
-        return Ok((
-            [
-                (
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static("application/zip"),
-                ),
-                (
-                    header::CONTENT_DISPOSITION,
-                    content_disposition("attachment", &archive_name),
-                ),
-            ],
-            Body::empty(),
-        )
-            .into_response());
+        return Ok((archive_headers(&title), Body::empty()).into_response());
     }
     let (id, guard) = lock_share(&state, &token).await?;
     let slot = state
@@ -467,21 +453,20 @@ pub async fn archive(
             yield Err(error);
         }
     };
-    let archive_name = archive_filename(&title);
-    Ok((
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/zip"),
-            ),
-            (
-                header::CONTENT_DISPOSITION,
-                content_disposition("attachment", &archive_name),
-            ),
-        ],
-        Body::from_stream(stream),
-    )
-        .into_response())
+    Ok((archive_headers(&title), Body::from_stream(stream)).into_response())
+}
+
+fn archive_headers(title: &str) -> [(header::HeaderName, HeaderValue); 2] {
+    [
+        (
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/zip"),
+        ),
+        (
+            header::CONTENT_DISPOSITION,
+            content_disposition("attachment", &archive_filename(title)),
+        ),
+    ]
 }
 
 struct IdleTimeoutWriter<W> {

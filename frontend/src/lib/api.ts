@@ -118,7 +118,7 @@ export async function createPaste(ownerId: string, key: string, title: string, t
 }
 export const getOwnedShare = (ownerId: string, id: string, signal: AbortSignal) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), { headers: { [OWNER_HEADER]: ownerId }, signal })
-export type ShareChanges = { title?: string; expiresIn?: Expiry }
+type ShareChanges = { title?: string; expiresIn?: Expiry }
 export const updateShare = (ownerId: string, id: string, changes: ShareChanges) =>
   request<OwnedShare>('/shares/' + encodeURIComponent(id), jsonOptions('PATCH', changes, ownerId))
 export async function deleteShare(ownerId: string, id: string) {

@@ -147,7 +147,6 @@ function SharedFiles({ share, token }: { share: FileShare; token: string }) {
         <div className="recipient-panel-bar"><h2>Files</h2></div>
         <FileTree folder={root} depth={0} expansion={expansion} token={token} />
       </section>
-      {share.hasFolders && <p className="download-note">The ZIP keeps the original folder structure.</p>}
     </>
   )
 }

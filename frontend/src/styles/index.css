@@ -455,7 +455,6 @@ h1 {
 }
 .recipient-panel-bar h2 { font-size: 14px; font-weight: 630; }
 .recipient-panel-actions { display: flex; gap: 2px; }
-.download-note { margin-top: 12px; color: var(--muted-foreground); font-size: 12px; }
 .file-tree { list-style: none; }
 .tree-row {
   --tree-step: 20px;
